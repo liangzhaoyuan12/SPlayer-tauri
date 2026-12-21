@@ -1,0 +1,1 @@
+import{_ as a}from"./SongList-CA25xg0Z.js";import{d as s,a4 as o,l as t,E as d}from"./stores-Cfu-V6Ar.js";import"./cloud-DFZ4P7Ik.js";const l={class:"streaming-songs"},n=s({__name:"song",props:{data:{},loading:{type:Boolean}},setup:s=>(n,i)=>(d(),o("div",l,[t(a,{data:s.data,loading:s.loading,"disabled-sort":""},null,8,["data","loading"])]))});export{n as default};

@@ -223,15 +223,56 @@ const install = () => {
   }
 
   // 拖拽区域回退（data-tauri-drag-region）
+  // 注意：只应让真正的空白拖拽区域触发窗口拖拽，
+  // 标题栏内的按钮、自定义可点击元素（div.user 等）以及显式 no-drag 区域必须排除，
+  // 否则 mousedown 会进入系统拖拽循环并吞掉后续 click 事件。
+  const NO_DRAG_SELECTOR = [
+    "button",
+    "a",
+    "input",
+    "textarea",
+    "select",
+    "option",
+    "label",
+    "summary",
+    "[contenteditable]:not([contenteditable='false'])",
+    "[tabindex]:not([tabindex='-1'])",
+    "[role='button']",
+    "[role='link']",
+    "[role='menuitem']",
+    "[role='tab']",
+    "[role='checkbox']",
+    "[role='radio']",
+    "[role='switch']",
+    "[role='option']",
+    "[data-no-drag]",
+  ].join(",");
+
+  const isNoDragRegion = (target: Element, dragEl: Element): boolean => {
+    let el: Element | null = target;
+    while (el && el !== dragEl) {
+      if (el.matches(NO_DRAG_SELECTOR)) return true;
+      const style = window.getComputedStyle(el);
+      const appRegion =
+        style.getPropertyValue("-webkit-app-region").trim() ||
+        style.getPropertyValue("app-region").trim();
+      if (appRegion === "no-drag") return true;
+      // 自定义的可点击 div 往往设置了 pointer 光标，也不应触发窗口拖拽
+      if (style.cursor === "pointer") return true;
+      el = el.parentElement;
+    }
+    return false;
+  };
+
   document.addEventListener(
     "mousedown",
     (event) => {
       if (event.button !== 0) return;
-      const target = event.target as HTMLElement | null;
+      const target = event.target as Element | null;
       if (!target) return;
       const dragEl = target.closest?.("[data-tauri-drag-region]");
       if (!dragEl) return;
-      if (target.closest("button, input, textarea, select, a, [data-no-drag]")) return;
+      if (isNoDragRegion(target, dragEl)) return;
       void invoke("start_dragging").catch(() => {});
     },
     true,

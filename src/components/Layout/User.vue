@@ -8,6 +8,7 @@
     <template #trigger>
       <div
         class="user"
+        data-no-drag
         :style="{ pointerEvents: userMenuShow ? 'none' : 'auto' }"
         @click="openMenu"
       >

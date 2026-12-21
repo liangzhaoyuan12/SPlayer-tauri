@@ -1,5 +1,5 @@
 <template>
-  <div :class="['search', { focus: statusStore.searchFocus }]">
+  <div :class="['search', { focus: statusStore.searchFocus }]" data-no-drag>
     <!-- 搜索框 -->
     <n-input
       ref="searchInputRef"

@@ -1,1 +1,0 @@
-import"./install-DpWB4JqG.js";const e=document.getElementById("startApp"),t=(new Date).getFullYear(),n=document.getElementById("year");n&&(n.innerHTML=String(t)),e?.addEventListener("click",()=>{window.electron?.ipcRenderer.send("win-loaded")}),window.addEventListener("load",()=>{setTimeout(()=>{e&&(e.style.opacity="1")},3e3)});

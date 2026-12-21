@@ -76,6 +76,7 @@
       v-if="isElectron && !isSmallScreen && useBorderless"
       align="center"
       class="client-control"
+      data-no-drag
     >
       <n-divider class="divider" vertical />
       <div class="min-button-wrapper" @click="min" title="最小化">
