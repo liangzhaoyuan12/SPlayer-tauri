@@ -10,3 +10,9 @@ server/node_modules
 .env
 .vscode
 .workbuddy
+
+# Tauri 运行时资源（由 build:web / build:sidecar 生成）
+/src-tauri/resources/web/
+/src-tauri/resources/node/
+/src-tauri/resources/server/
+/src-tauri/resources/.sidecar-deps/

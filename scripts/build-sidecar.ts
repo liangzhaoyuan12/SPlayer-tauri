@@ -29,7 +29,15 @@ const deployResources = async () => {
   const targetServer = join(resourcesDir, "server");
   await mkdir(resourcesDir, { recursive: true });
   const onlyBundled = process.argv.includes("--bundle-only");
-  if (onlyBundled) return;
+  if (onlyBundled) {
+    // dev 模式仅需保证 Tauri 资源配置目录存在，实际内容分别在 build:web / build 时生成
+    await Promise.all([
+      mkdir(join(resourcesDir, "web"), { recursive: true }),
+      mkdir(join(resourcesDir, "node"), { recursive: true }),
+      mkdir(join(resourcesDir, "server"), { recursive: true }),
+    ]);
+    return;
+  }
   const sh = (cmd: string, args: string[], opts?: { cwd?: string }) => {
     try {
       execFileSync(cmd, args, { cwd: opts?.cwd ?? root, stdio: "inherit" });
