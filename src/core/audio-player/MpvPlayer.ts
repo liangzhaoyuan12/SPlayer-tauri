@@ -193,10 +193,8 @@ export class MpvPlayer extends EventTarget implements IPlaybackEngine {
       }
       this._src = url;
 
-      // 设置期望的 seek 位置
-      if (options?.seek && options.seek > 0) {
-        this.seekPendingSeconds = options.seek;
-      }
+      // 设置期望的 seek 位置（无 seek 时显式清空，避免沿用上一首的 pending seek）
+      this.seekPendingSeconds = options?.seek && options.seek > 0 ? options.seek : null;
 
       const { name, artist } = getPlayerInfoObj() || {};
       const playTitle = `${name || ""} - ${artist || ""}`;
@@ -237,6 +235,8 @@ export class MpvPlayer extends EventTarget implements IPlaybackEngine {
     this._duration = 0;
     this._paused = true;
     this.playbackStarted = false;
+    // 清除上一首遗留的待执行 Seek，避免其被应用到下一首
+    this.seekPendingSeconds = null;
   }
 
   public seek(time: number): void {

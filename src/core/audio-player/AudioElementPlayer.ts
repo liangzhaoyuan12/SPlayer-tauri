@@ -38,10 +38,14 @@ export class AudioElementPlayer extends BaseAudioPlayer {
     this.audioElement = new Audio();
     this.audioElement.crossOrigin = "anonymous";
     this.bindInternalEvents();
+  }
 
-    this.audioElement.addEventListener("seeked", () => {
-      this.isInternalSeeking = false;
-    });
+  /**
+   * 清理 Seek 锁，避免过期的 seek 目标污染后续曲目
+   */
+  private clearSeekState(): void {
+    this.isInternalSeeking = false;
+    this.targetSeekTime = 0;
   }
 
   /**
@@ -70,6 +74,8 @@ export class AudioElementPlayer extends BaseAudioPlayer {
    * @param url 音频地址
    */
   public async load(url: string): Promise<void> {
+    // 新音频源加载时，旧的 seek 操作已被丢弃，必须重置 Seek 锁
+    this.clearSeekState();
     this.audioElement.src = toPlayableUrl(url);
     this.audioElement.load();
   }
@@ -106,6 +112,8 @@ export class AudioElementPlayer extends BaseAudioPlayer {
    * 彻底移除 src，防止旧链接后续继续触发 canplay 等事件
    */
   public stop(): void {
+    // 停止时清除未完成的 seek 状态，防止清空 src 后不再触发 seeked 导致锁残留
+    this.clearSeekState();
     super.stop();
     this.audioElement.removeAttribute("src");
     this.audioElement.load();
@@ -246,6 +254,14 @@ export class AudioElementPlayer extends BaseAudioPlayer {
 
     events.forEach((eventType) => {
       this.audioElement.addEventListener(eventType, (e) => {
+        // seek 完成 / 资源被清空 / 出错时，释放 Seek 锁
+        if (
+          eventType === AUDIO_EVENTS.SEEKED ||
+          eventType === AUDIO_EVENTS.EMPTIED ||
+          eventType === AUDIO_EVENTS.ERROR
+        ) {
+          this.clearSeekState();
+        }
         if (eventType === AUDIO_EVENTS.ERROR) {
           this.dispatch(AUDIO_EVENTS.ERROR, {
             originalEvent: e,
