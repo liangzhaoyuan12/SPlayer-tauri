@@ -18,8 +18,13 @@ import { sendRegisterProtocol } from "@/utils/protocol";
 // 全局样式
 import "@/style/main.scss";
 import "@/style/animate.scss";
+import "@/style/win10-loading.scss";
 import "github-markdown-css/github-markdown.css";
 import { isElectron } from "./utils/env";
+import { setupWin10Loading } from "./utils/win10Loading";
+
+// 替换 naive-ui 默认加载图标为 Win10 风格转圈动画
+setupWin10Loading();
 
 // 挂载
 const app = createApp(App);
