@@ -1,0 +1,60 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "SPlayer",
+  "version": "3.1.1",
+  "identifier": "com.imsyy.splayer",
+  "build": {
+    "beforeDevCommand": "pnpm build:sidecar -- --bundle-only && pnpm dev:web",
+    "devUrl": "http://localhost:14558",
+    "beforeBuildCommand": "pnpm build:web && pnpm build:sidecar",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "resources": {
+      "resources/web": "web",
+      "resources/tray": "tray",
+      "resources/thumbar": "thumbar",
+      "resources/server": "server",
+      "resources/node": "node"
+    },
+    "category": "Music",
+    "shortDescription": "A minimalist music player",
+    "longDescription": "SPlayer - A minimalist music player",
+    "publisher": "imsyy",
+    "copyright": "Copyright © imsyy 2023",
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      }
+    },
+    "linux": {
+      "deb": {
+        "depends": []
+      }
+    }
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": [
+          "orpheus"
+        ]
+      }
+    }
+  }
+}

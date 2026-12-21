@@ -1,0 +1,1 @@
+import{_ as s}from"./ArtistList-BMY5e2HF.js";import{d as t,O as a,u as e,a4 as r,l as i,h as o,E as d}from"./stores-i8-UEUD4.js";const n={class:"like-type"},l=t({__name:"artists",setup(t){const l=a(),u=e();return(t,a)=>{const e=s;return d(),r("div",n,[i(e,{data:o(l).userLikeData.artists,hiddenCover:o(u).hiddenCovers.like},null,8,["data","hiddenCover"])])}}});export{l as default};

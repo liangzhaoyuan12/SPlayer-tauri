@@ -1,0 +1,10 @@
+dist
+node_modules
+pnpm-lock.yaml
+auto-imports.d.ts
+components.d.ts
+src-tauri
+server
+resources
+vendor
+docs

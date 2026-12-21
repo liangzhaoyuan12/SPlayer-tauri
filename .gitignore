@@ -1,0 +1,12 @@
+node_modules
+dist
+dist-ssr
+*.local
+.DS_Store
+src-tauri/target
+src-tauri/binaries
+server/dist
+server/node_modules
+.env
+.vscode
+.workbuddy
