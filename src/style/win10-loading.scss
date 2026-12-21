@@ -25,9 +25,11 @@
   --win10-ring: 1.45em;
 }
 
-/* 播放按钮（44px 圆形）里的加载图标铺满图标区域 */
+/* 播放按钮（44px 圆形）里的加载图标：
+   字号 18px 时 1.45em ≈ 26px，约为按钮直径的 59%（落在 1/2 ~ 2/3 区间），
+   与其他按钮内的加载图标保持一致，不再铺满整个按钮 */
 .n-button.play-pause .win10-loading {
-  --win10-ring: 1.9em;
+  --win10-ring: 1.45em;
 }
 
 .win10-loading .loading {
