@@ -3,36 +3,25 @@ import { toPlayableUrl } from "@/utils/tauriUrl";
 import { type GetDetail } from "@/utils/TypedEventTarget";
 import { AudioErrorCode, BaseAudioPlayer, type AudioEventMap } from "../BaseAudioPlayer";
 import { EngineCapabilities } from "../IPlaybackEngine";
-import { getSharedAudioContext } from "../../automix/SharedAudioContext";
+import FFmpegWorker from "./ffmpeg.worker?worker";
+import { SharedRingBuffer } from "./SharedRingBuffer";
+import type { AudioMetadata, PlayerState, WorkerRequest, WorkerResponse } from "./types";
 
-type PlayerState = "idle" | "loading" | "ready" | "playing" | "paused" | "error";
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
-interface AudioMetadata {
-  sampleRate: number;
-  channels: number;
-  duration: number;
-  encoding: string;
-  bitsPerSample: number;
-  metadata: Record<string, string>;
-}
-
-/** 每次调度的 PCM 帧数（48k 约 85ms，兼顾首包延迟与调度开销） */
-const CHUNK_FRAMES = 4096;
-/** 最多提前缓冲的音频秒数，达到后暂停读取 HTTP 流（自然形成背压） */
-const HIGH_WATER_MARK = 15;
-/** 首包/恢复播放时预留给音频线程的调度提前量（秒） */
-const STREAM_LEAD_TIME = 0.08;
-
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const HIGH_WATER_MARK = 30;
+const LOW_WATER_MARK = 10;
+const IDX_SEEK_GEN = 4;
 
 /**
- * 基于系统 ffmpeg 的音频播放器实现
+ * 基于 FFmpeg WASM 的音频播放器实现
  *
- * 通过本机 Rust API 服务 `/api/ffmpeg-stream` 调用宿主机 ffmpeg 解码出 PCM(f32le) 流，
- * 再分块送入 Web Audio 图谱播放，因此保留均衡器、频谱、倍速、热切换等全部能力，
- * 同时不再依赖 3MB 的 ffmpeg.wasm 与 SharedArrayBuffer。
+ * 使用 Web Worker 在后台进行音频解码，支持更多音频格式（如 FLAC、ALAC 等）。
+ * 解码后的 PCM 数据通过 AudioBufferSourceNode 播放。
  */
 export class FFmpegAudioPlayer extends BaseAudioPlayer {
+  /** 解码 Worker 实例 */
+  private worker: Worker | null = null;
   /** 音频元数据 */
   private metadata: AudioMetadata | null = null;
 
@@ -40,50 +29,54 @@ export class FFmpegAudioPlayer extends BaseAudioPlayer {
   private playerState: PlayerState = "idle";
   /** 下一个 AudioBufferSourceNode 的开始时间 */
   private nextStartTime = 0;
+  /** Worker 是否暂停（用于缓冲区管理） */
+  private isWorkerPaused = false;
   /** 当前正在播放的 AudioBufferSourceNode 实例 */
   private activeSources: AudioBufferSourceNode[] = [];
-  /** 解码流是否已结束 */
+  /** 解码是否已完成 */
   private isDecodingFinished = false;
-  /** 当前播放速率（倍速，由 ffmpeg atempo 实现，保持音调） */
+  /** 当前播放速率 */
   private currentTempo = 1.0;
-  /** 是否处于暂停状态（暂停读取流并按自然背压阻塞） */
-  private isPaused = true;
-  /** 恢复播放时需要唤醒的读取循环等待者 */
-  private resumeWaiters: Array<() => void> = [];
 
   /** 锚点时刻的 AudioContext 时间 */
   private anchorWallTime = 0;
-  /** 锚点时刻的音频资源时间（秒） */
+  /** 锚点时刻的 音频资源 时间（00:00） */
   private anchorSourceTime = 0;
 
   /** 时间更新定时器 ID */
   private timeUpdateIntervalId: ReturnType<typeof setInterval> | null = null;
 
-  /** 当前逻辑音频地址（实际请求后端的地址为同源 /api/...） */
-  private currentSource: string | null = null;
-  /** 当前音频流起始的源时间（秒） */
-  private streamStartSourceTime = 0;
-  /** 当前音频流采样率 */
-  private streamSampleRate = 48000;
-  /** 当前音频流声道数 */
-  private streamChannels = 2;
-  /** 当前音频流已送入调度的输出帧数 */
-  private scheduledOutputFrames = 0;
-  /** 当前流是否已经成功调度过任何 PCM 数据 */
-  private hasScheduledAnyChunk = false;
+  /** 共享环形缓冲区 */
+  private ringBuffer: SharedRingBuffer | null = null;
+  /** 共享内存的头部（用于同步） */
+  private sabHeader: Int32Array | null = null;
+  /** Fetch 请求的 AbortController */
+  private fetchController: AbortController | null = null;
+  /** 是否为流式加载 */
+  private isStreaming = false;
+  /** 当前加载的 URL */
+  private currentUrl: string | null = null;
+  /** 文件总大小 */
+  private fileSize = 0;
 
-  /** Fetch AbortController */
-  private abortController: AbortController | null = null;
-  /** 当前流读取器 */
-  private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
-  /** 读取循环任务 */
-  private readingTask: Promise<void> | null = null;
-  /** 尚未凑够一个 chunk 的原始 PCM 字节 */
-  private pendingBytes = new Uint8Array(0);
-  /** 流代次，用于丢弃过期的读取/错误 */
-  private streamGeneration = 0;
-  /** 错误码 */
-  private errorCode = 0;
+  /** 消息 ID 计数器 */
+  private msgIdCounter = 0;
+
+  /**
+   * 是否正在等待 Seek 完成，
+   * 用于丢弃 Worker 在 Seek 完成前发来的旧数据
+   */
+  // TODO: 或许应该给 load 方法添加一个开始时间参数
+  private isPendingSeek = false;
+
+  private pendingRequests = new Map<
+    number,
+    {
+      resolve: (value?: unknown) => void;
+      reject: (reason?: Error) => void;
+      timer: number;
+    }
+  >();
 
   public readonly capabilities: EngineCapabilities = {
     supportsRate: true,
@@ -99,18 +92,14 @@ export class FFmpegAudioPlayer extends BaseAudioPlayer {
   public get state() {
     return this.playerState;
   }
-
   public get duration() {
     return this.metadata?.duration || 0;
   }
-
   public get currentTime() {
-    if (!this.audioCtx) return this.anchorSourceTime;
+    if (!this.audioCtx) return 0;
     const wallDelta = this.audioCtx.currentTime - this.anchorWallTime;
-    const position = this.anchorSourceTime + wallDelta * this.currentTempo;
-    const maxDuration = this.metadata?.duration || 0;
-    const clamped = maxDuration > 0 ? Math.min(position, maxDuration) : position;
-    return Math.max(0, clamped);
+    const currentPosition = this.anchorSourceTime + wallDelta * this.currentTempo;
+    return Math.max(0, currentPosition);
   }
 
   public get audioInfo() {
@@ -118,451 +107,264 @@ export class FFmpegAudioPlayer extends BaseAudioPlayer {
   }
 
   public get src(): string {
-    return this.currentSource || "";
+    return this.currentUrl || "";
   }
 
   public get paused(): boolean {
-    return this.playerState !== "playing";
+    return (
+      this.playerState === "paused" ||
+      this.playerState === "idle" ||
+      this.playerState === "error" ||
+      this.playerState === "ready"
+    );
   }
 
   public getErrorCode(): number {
-    return this.errorCode;
+    return 0;
   }
 
-  /**
-   * 挂载音频图谱
-   * 解锁后（WebKit 策略）保证共享 AudioContext 处于运行状态
-   */
-  protected onGraphInitialized(): void {
-    this.audioCtx?.resume().catch(() => undefined);
-  }
-
-  /** 把输入地址转换为后端 ffmpeg 可直接访问的绝对同源 API 地址 */
-  private resolveStreamOriginUrl(url: string): string {
-    const playable = toPlayableUrl(url);
-    try {
-      if (
-        /^https?:\/\//i.test(playable) &&
-        !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(playable)
-      ) {
-        return new URL(
-          `/api/remote-stream?url=${encodeURIComponent(playable)}`,
-          window.location.origin,
-        ).toString();
-      }
-      if (playable.startsWith("/")) {
-        return new URL(playable, window.location.origin).toString();
-      }
-      return playable;
-    } catch {
-      return playable;
+  private requestWorker<T = void>(
+    msg: DistributiveOmit<WorkerRequest, "id">,
+    transfer: Transferable[] = [],
+    timeoutMs = 5000,
+  ): Promise<T> {
+    if (!this.worker) {
+      return Promise.reject(new Error("Worker not initialized"));
     }
+
+    const id = ++this.msgIdCounter;
+    const requestPayload = { ...msg, id } as WorkerRequest;
+
+    return new Promise<T>((resolve, reject) => {
+      const timer = self.setTimeout(() => {
+        if (this.pendingRequests.has(id)) {
+          this.pendingRequests.delete(id);
+          reject(new Error(`Worker request timed out (type: ${msg.type}, id: ${id})`));
+        }
+      }, timeoutMs);
+
+      this.pendingRequests.set(id, {
+        resolve: resolve as (value?: unknown) => void,
+        reject: reject as (reason?: Error) => void,
+        timer,
+      });
+
+      this.worker?.postMessage(requestPayload, transfer);
+    });
   }
 
   public async load(url: string | File) {
-    if (typeof url !== "string") {
-      this.errorCode = AudioErrorCode.SRC_NOT_SUPPORTED;
-      this.dispatch("error", { originalEvent: new Event("error"), errorCode: this.errorCode });
+    if (typeof url === "string") url = toPlayableUrl(url);
+    this.reset();
+    this.dispatch("loadstart");
+
+    this.init();
+    if (this.audioCtx && this.audioCtx.state === "running") {
+      await this.audioCtx.suspend().catch(() => undefined);
+    }
+
+    try {
+      if (this.worker) {
+        this.worker.terminate();
+        this.worker = null;
+      }
+
+      this.worker = new FFmpegWorker();
+      let file: File | null = url instanceof File ? url : null;
+
+      if (typeof url === "string" && (url.startsWith("file://") || url.startsWith("/api/local-file"))) {
+        const response = await fetch(url);
+        if (!response.ok) {
+          throw new Error(`Failed to load local file: ${response.statusText}`);
+        }
+        const blob = await response.blob();
+        const fileName = url.split("/").pop() || "unknown.audio";
+        file = new File([blob], fileName, { type: blob.type });
+      }
+
+      if (file) {
+        this.currentUrl = `local://${file.name}`;
+        this.setupWorkerListeners();
+        this.isStreaming = false;
+        await this.requestWorker({
+          type: "INIT",
+          file: file,
+          chunkSize: 4096 * 8,
+        });
+        this.isWorkerPaused = true;
+        await this.requestWorker({ type: "PAUSE" }).catch(() => {
+          this.isWorkerPaused = false;
+        });
+      } else {
+        await this.loadSrc(url as string);
+      }
+    } catch (e) {
+      const err = toError(e);
+      console.error("[Player] Load error:", err);
+      this.dispatch("error", {
+        originalEvent: new Event("error"),
+        errorCode: AudioErrorCode.DECODE,
+      });
+    }
+  }
+
+  private async loadSrc(url: string) {
+    url = toPlayableUrl(url);
+    this.reset();
+    this.dispatch("loadstart");
+    try {
+      const response = await fetch(url, { method: "HEAD" });
+      if (!response.ok) {
+        throw new Error(`Failed to fetch metadata: ${response.statusText}`);
+      }
+      const contentLength = response.headers.get("Content-Length");
+      if (!contentLength) {
+        throw new Error("Content-Length header is missing");
+      }
+
+      this.fileSize = parseInt(contentLength, 10);
+      this.currentUrl = url;
+
+      const BUFFER_SIZE = 2 * 1024 * 1024;
+      this.ringBuffer = SharedRingBuffer.create(BUFFER_SIZE);
+
+      const sab = this.ringBuffer.sharedArrayBuffer;
+      this.sabHeader = new Int32Array(sab, 0, IDX_SEEK_GEN + 1);
+
+      this.setupWorkerListeners();
+      this.isStreaming = true;
+
+      const initWorkerPromise = this.requestWorker({
+        type: "INIT_STREAM",
+        fileSize: this.fileSize,
+        sab: sab,
+        chunkSize: 4096 * 8,
+      });
+
+      this.runFetchLoop(url, 0, this.fileSize);
+      await initWorkerPromise;
+      this.isWorkerPaused = true;
+      await this.requestWorker({ type: "PAUSE" }).catch(() => {
+        this.isWorkerPaused = false;
+      });
+    } catch (e) {
+      const err = toError(e);
+      console.error("[Player] LoadSrc error:", err);
+      this.dispatch("error", { originalEvent: new Event("error"), errorCode: 2 });
+    }
+  }
+
+  /**
+   * 当音频图谱初始化完成时调用
+   * FFmpeg 播放器不需要额外的初始化操作
+   */
+  protected onGraphInitialized(): void {}
+
+  private async runFetchLoop(url: string, startOffset: number, totalSize: number) {
+    if (this.fetchController) {
+      this.fetchController.abort();
+    }
+    this.fetchController = new AbortController();
+    const signal = this.fetchController.signal;
+
+    if (startOffset >= totalSize) {
+      this.ringBuffer?.setEOF();
+      this.notifyWorkerSeek();
       return;
     }
 
-    this.abortActiveStream();
-    this.stopActiveSources();
-    this.stopTimeUpdate();
-    this.metadata = null;
-    this.playerState = "idle";
-    this.errorCode = 0;
-    this.isDecodingFinished = false;
-    this.pendingBytes = new Uint8Array(0);
-    this.isPaused = true;
-    this.resumeWaiters = [];
-    this.currentSource = url;
-    this.dispatch("emptied");
-    this.dispatch("loadstart");
-
     try {
-      const streamUrl = this.resolveStreamOriginUrl(url);
-      this.currentSource = streamUrl;
-      await this.openStream(0, this.currentTempo);
-      this.dispatch("canplay");
-    } catch (e) {
-      const err = toError(e);
-      if (err.name === "AbortError") return;
-      console.error("[FFmpegAudioPlayer] Load error:", err);
-      this.errorCode = AudioErrorCode.DECODE;
-      this.dispatch("error", { originalEvent: new Event("error"), errorCode: this.errorCode });
-    }
-  }
-
-  /** 打开系统 ffmpeg 解码流（请先 abort 旧流） */
-  private async openStream(start: number, tempo: number) {
-    const sourceUrl = this.currentSource;
-    if (!sourceUrl) throw new Error("音频地址为空");
-
-    const ctx = getSharedAudioContext();
-    const requestedRate = Math.round(ctx.sampleRate || 48000) || 48000;
-    const params = new URLSearchParams({
-      url: sourceUrl,
-      start: Math.max(0, start).toFixed(3),
-      rate: tempo.toFixed(4),
-      sr: String(requestedRate),
-    });
-
-    const controller = new AbortController();
-    this.abortController = controller;
-    const generation = ++this.streamGeneration;
-
-    let response: Response;
-    try {
-      response = await fetch(`/api/ffmpeg-stream?${params.toString()}`, {
-        signal: controller.signal,
-        cache: "no-store",
+      const safeStartOffset = Math.floor(startOffset);
+      const response = await fetch(url, {
+        headers: {
+          Range: `bytes=${safeStartOffset}-`,
+        },
+        signal,
       });
-    } catch (e) {
-      const err = toError(e);
-      if (err.name === "AbortError" || generation !== this.streamGeneration) {
-        throw new DOMException("Aborted", "AbortError");
-      }
-      throw new Error(`无法请求系统 ffmpeg 音频流: ${err.message}`);
-    }
 
-    if (generation !== this.streamGeneration) {
-      controller.abort();
-      throw new DOMException("Aborted", "AbortError");
-    }
-
-    if (!response.ok) {
-      let message = `${response.status} ${response.statusText}`;
-      try {
-        const info = (await response.json()) as { error?: string };
-        if (info?.error) message = info.error;
-      } catch {
-        // ignore
-      }
-      throw new Error(message);
-    }
-    if (!response.body) {
-      throw new Error("系统 ffmpeg 音频流响应为空");
-    }
-
-    const sampleRate = Number.parseInt(
-      response.headers.get("x-splayer-audio-sample-rate") || "",
-      10,
-    );
-    const channels = Number.parseInt(response.headers.get("x-splayer-audio-channels") || "", 10);
-    const duration = Number.parseFloat(response.headers.get("x-splayer-audio-duration") || "0");
-
-    this.streamSampleRate =
-      Number.isFinite(sampleRate) && sampleRate > 0 ? sampleRate : requestedRate;
-    this.streamChannels = Number.isFinite(channels) && channels > 0 ? channels : 2;
-    this.reader = response.body.getReader();
-    this.pendingBytes = new Uint8Array(0);
-    this.scheduledOutputFrames = 0;
-    this.streamStartSourceTime = Math.max(0, start);
-    this.hasScheduledAnyChunk = false;
-    this.isDecodingFinished = false;
-    this.errorCode = 0;
-
-    const durationValue = Number.isFinite(duration) && duration > 0 ? duration : 0;
-    this.metadata = {
-      sampleRate: this.streamSampleRate,
-      channels: this.streamChannels,
-      duration: durationValue,
-      encoding: "f32le",
-      bitsPerSample: 32,
-      metadata: {},
-    };
-
-    const now = ctx.currentTime;
-    this.anchorWallTime = now;
-    this.anchorSourceTime = this.streamStartSourceTime;
-    this.nextStartTime = now + STREAM_LEAD_TIME;
-    this.readingTask = null;
-  }
-
-  private wakeResumeWaiters() {
-    const waiters = this.resumeWaiters.splice(0);
-    waiters.forEach((resolve) => resolve());
-  }
-
-  private waitForResume() {
-    return new Promise<void>((resolve) => this.resumeWaiters.push(resolve));
-  }
-
-  /** 中止当前 HTTP 流、取消读取并结束读取循环 */
-  private abortActiveStream() {
-    this.streamGeneration++;
-    if (this.abortController) {
-      try {
-        this.abortController.abort();
-      } catch {
-        // ignore
-      }
-      this.abortController = null;
-    }
-    if (this.reader) {
-      const reader = this.reader;
-      this.reader = null;
-      void reader.cancel().catch(() => undefined);
-    }
-    this.readingTask = null;
-    this.wakeResumeWaiters();
-  }
-
-  private ensureReading() {
-    if (this.readingTask || !this.reader) return;
-    const generation = this.streamGeneration;
-    this.readingTask = this.readStreamLoop(generation)
-      .catch((e) => {
-        if (generation !== this.streamGeneration) return;
-        const err = toError(e);
-        if (err.name === "AbortError") return;
-        console.error("[FFmpegAudioPlayer] Stream error:", err);
-        this.errorCode = AudioErrorCode.NETWORK;
-        this.dispatch("error", { originalEvent: new Event("error"), errorCode: this.errorCode });
-      })
-      .finally(() => {
-        if (generation === this.streamGeneration) {
-          this.readingTask = null;
-        }
-      });
-  }
-
-  private async readStreamLoop(generation: number) {
-    while (generation === this.streamGeneration) {
-      const reader = this.reader;
-      if (!reader) return;
-      if (this.isPaused) {
-        await this.waitForResume();
-        continue;
-      }
-      if (this.audioCtx) {
-        const buffered = this.nextStartTime - this.audioCtx.currentTime;
-        if (buffered > HIGH_WATER_MARK) {
-          await sleep(30);
-          continue;
-        }
-      }
-
-      const { done, value } = await reader.read();
-      if (generation !== this.streamGeneration) return;
-
-      if (done) {
-        this.flushPending(true);
-        this.isDecodingFinished = true;
-        if (!this.hasScheduledAnyChunk && this.playerState !== "error") {
-          console.error("[FFmpegAudioPlayer] 系统 ffmpeg 未输出任何音频数据");
-          this.errorCode = AudioErrorCode.SRC_NOT_SUPPORTED;
-          this.dispatch("error", { originalEvent: new Event("error"), errorCode: this.errorCode });
-          return;
-        }
-        this.checkIfEnded();
+      if (response.status === 416) {
+        this.ringBuffer?.setEOF();
+        this.notifyWorkerSeek();
         return;
       }
 
-      if (value && value.byteLength > 0) {
-        this.appendBytes(value);
-        if (!this.isPaused) {
-          this.flushPending(false);
+      if (!response.ok && response.status !== 206) {
+        throw new Error(`Fetch failed: ${response.status} ${response.statusText}`);
+      }
+
+      if (!response.body) throw new Error("Response body is null");
+
+      const reader = response.body.getReader();
+
+      this.notifyWorkerSeek();
+
+      while (true) {
+        const { done, value } = await reader.read();
+
+        if (done) {
+          this.ringBuffer?.setEOF();
+          break;
         }
-      }
-    }
-  }
 
-  private appendBytes(chunk: Uint8Array) {
-    if (this.pendingBytes.length === 0) {
-      this.pendingBytes = chunk.slice();
-      return;
-    }
-    const merged = new Uint8Array(this.pendingBytes.length + chunk.byteLength);
-    merged.set(this.pendingBytes, 0);
-    merged.set(chunk, this.pendingBytes.length);
-    this.pendingBytes = merged;
-  }
-
-  private flushPending(includePartialFrame: boolean) {
-    if (!this.audioCtx || !this.inputNode) return;
-    const frameBytes = this.streamChannels * 4;
-    if (frameBytes <= 0) return;
-    const chunkBytes = CHUNK_FRAMES * frameBytes;
-    const total = this.pendingBytes.length;
-    let offset = 0;
-
-    while (total - offset >= chunkBytes) {
-      this.schedulePcmChunk(this.pendingBytes.subarray(offset, offset + chunkBytes));
-      offset += chunkBytes;
-    }
-
-    if (includePartialFrame) {
-      const remain = total - offset;
-      const frames = Math.floor(remain / frameBytes);
-      if (frames > 0) {
-        const bytes = frames * frameBytes;
-        this.schedulePcmChunk(this.pendingBytes.subarray(offset, offset + bytes));
-        offset += bytes;
-      }
-    }
-
-    if (offset >= total) {
-      this.pendingBytes = new Uint8Array(0);
-    } else if (offset > 0) {
-      this.pendingBytes = this.pendingBytes.slice(offset);
-    }
-  }
-
-  private schedulePcmChunk(bytes: Uint8Array) {
-    if (!this.audioCtx || !this.inputNode) return;
-    const ctx = this.audioCtx;
-    const channels = this.streamChannels;
-    const sampleRate = this.streamSampleRate;
-    const frameBytes = channels * 4;
-    const frameCount = Math.floor(bytes.byteLength / frameBytes);
-    if (frameCount <= 0) return;
-
-    const interleaved = new Float32Array(bytes.buffer, bytes.byteOffset, frameCount * channels);
-    const audioBuffer = ctx.createBuffer(channels, frameCount, sampleRate);
-    for (let ch = 0; ch < channels; ch++) {
-      const channelData = audioBuffer.getChannelData(ch);
-      for (let i = 0; i < frameCount; i++) {
-        channelData[i] = interleaved[i * channels + ch];
-      }
-    }
-
-    const now = ctx.currentTime;
-    if (this.nextStartTime < now) {
-      this.nextStartTime = now + 0.02;
-    }
-    const chunkStartSourceTime =
-      this.streamStartSourceTime +
-      (this.scheduledOutputFrames / sampleRate) * this.currentTempo;
-
-    this.syncTimeAnchor(this.nextStartTime, chunkStartSourceTime);
-
-    const source = ctx.createBufferSource();
-    source.buffer = audioBuffer;
-    source.connect(this.inputNode);
-    source.start(this.nextStartTime);
-
-    this.nextStartTime += audioBuffer.duration;
-    this.scheduledOutputFrames += frameCount;
-    this.hasScheduledAnyChunk = true;
-    this.activeSources.push(source);
-
-    source.onended = () => {
-      const index = this.activeSources.indexOf(source);
-      if (index !== -1) {
-        this.activeSources.splice(index, 1);
-      }
-      if (this.activeSources.length === 0) {
-        if (this.isDecodingFinished) {
-          this.checkIfEnded();
-        } else if (this.playerState === "playing") {
-          this.dispatch("waiting");
+        if (value && this.ringBuffer) {
+          await this.ringBuffer.write(value);
         }
+
+        if (signal.aborted) break;
       }
-      this.checkIfEnded();
-    };
-  }
-
-  private checkIfEnded() {
-    if (this.playerState !== "playing") return;
-    if (this.activeSources.length > 0) return;
-    if (!this.isDecodingFinished) return;
-    this.dispatch("ended");
-  }
-
-  private syncTimeAnchor(wallTime: number, sourceTime: number) {
-    this.anchorWallTime = wallTime;
-    this.anchorSourceTime = sourceTime;
+    } catch (e) {
+      const err = toError(e);
+      if (err.name === "AbortError") {
+        return;
+      } else {
+        console.error("[Player] Stream error:", err);
+        this.dispatch("error", { originalEvent: new Event("error"), errorCode: 2 });
+      }
+    }
   }
 
   protected async doPlay(): Promise<void> {
-    if (!this.reader && this.currentSource) {
-      // 暂停状态 seek 后立即点击播放时，等待新的流打开完成
-      for (let i = 0; i < 50 && !this.reader && this.playerState !== "error"; i++) {
-        await sleep(20);
-      }
-    }
-    if (!this.reader || this.playerState === "error") {
-      throw new Error("系统 ffmpeg 音频流未就绪");
-    }
-    this.isPaused = false;
-    this.wakeResumeWaiters();
-    this.ensureReading();
     this.dispatch("play");
+    if (this.worker && this.isWorkerPaused) {
+      this.isWorkerPaused = false;
+      await this.requestWorker({ type: "RESUME" }).catch(() => {
+        this.isWorkerPaused = true;
+      });
+    }
     this.dispatch("playing");
     this.startTimeUpdate();
   }
 
   protected async doPause(): Promise<void> {
-    this.isPaused = true;
     this.dispatch("pause");
     this.stopTimeUpdate();
-  }
-
-  /**
-   * 公共停止：停止当前流与所有已调度音频
-   */
-  public override stop(): void {
-    this.cancelPendingPause();
-    this.isPaused = true;
-    this.abortActiveStream();
-    this.stopActiveSources();
-    this.stopTimeUpdate();
-    this.metadata = null;
-    this.currentSource = null;
-    this.isDecodingFinished = false;
-    this.pendingBytes = new Uint8Array(0);
-    this.anchorWallTime = 0;
-    this.anchorSourceTime = 0;
-    this.nextStartTime = 0;
-    this.audioCtx?.suspend().catch(() => undefined);
-    this.dispatch("pause");
+    if (this.worker) {
+      this.isWorkerPaused = true;
+      await this.requestWorker({ type: "PAUSE" }).catch(() => {
+        this.isWorkerPaused = false;
+      });
+    }
   }
 
   protected async doSeek(time: number): Promise<void> {
-    if (!this.currentSource) return;
-    const target = Math.max(0, Number.isFinite(time) ? time : 0);
-    try {
-      await this.restartStreamAt(target, true);
-    } catch (e) {
-      const err = toError(e);
-      if (err.name === "AbortError") return;
-      console.error("[FFmpegAudioPlayer] Seek error:", err);
-      this.errorCode = AudioErrorCode.NETWORK;
-      this.dispatch("error", { originalEvent: new Event("error"), errorCode: this.errorCode });
-    }
-  }
-
-  private async restartStreamAt(time: number, notifySeek: boolean) {
-    const wasPlaying = this.playerState === "playing";
-    if (notifySeek) this.dispatch("seeking");
+    if (!this.worker) return;
+    this.dispatch("seeking");
     this.stopActiveSources();
+    this.activeSources = [];
     this.isDecodingFinished = false;
-    this.pendingBytes = new Uint8Array(0);
+    this.isPendingSeek = true;
 
-    this.abortActiveStream();
-    try {
-      await this.openStream(time, this.currentTempo);
-    } catch (e) {
-      this.isPaused = true;
-      throw e;
-    }
+    await this.requestWorker({
+      type: "SEEK",
+      seekTime: time,
+    });
 
-    if (wasPlaying) {
-      this.isPaused = false;
-      this.wakeResumeWaiters();
-      this.ensureReading();
-    } else {
-      this.isPaused = true;
-    }
-    if (notifySeek) this.dispatch("seeked");
+    this.dispatch("timeupdate");
   }
 
   public setRate(value: number): void {
     this.setTempo(value).catch((e) => {
-      const message = (e as Error)?.message;
-      if (message !== "Player reset") {
+      if (e.message !== "Player reset") {
         console.warn("[FFmpegAudioPlayer] setTempo failed:", e);
       }
     });
@@ -572,53 +374,240 @@ export class FFmpegAudioPlayer extends BaseAudioPlayer {
     return this.currentTempo;
   }
 
-  public async setTempo(tempo: number) {
-    const nextTempo = Math.max(0.5, Math.min(2.0, Number.isFinite(tempo) ? tempo : 1.0));
-    if (Math.abs(nextTempo - this.currentTempo) < 0.001) return;
-    const trueTime = this.currentTime;
-    this.currentTempo = nextTempo;
-    if (!this.currentSource || !this.metadata) return;
-    try {
-      await this.restartStreamAt(trueTime, false);
-    } catch (e) {
-      const err = toError(e);
-      if (err.name !== "AbortError") {
-        console.warn("[FFmpegAudioPlayer] 切换倍速失败:", err);
-      }
-    }
+  public setAudioDelayCompensation(offset: number): void {
+    // FFmpeg 引擎使用独立的时钟同步机制，此设置无效
+    void offset;
   }
 
-  public setAudioDelayCompensation(offset: number): void {
-    // FFmpeg 引擎使用独立时钟同步，此设置无效
-    void offset;
+  public async setTempo(tempo: number) {
+    if (!this.worker) return;
+    const trueTime = this.currentTime;
+    await this.requestWorker({ type: "SET_TEMPO", value: tempo });
+    this.currentTempo = tempo;
+    await this.seek(trueTime, true);
   }
 
   protected async doSetSinkId(_deviceId: string): Promise<void> {
     return Promise.resolve();
   }
 
+  private setupWorkerListeners() {
+    if (!this.worker) return;
+
+    this.worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
+      const resp = event.data;
+      const msgId = resp.id;
+
+      if (this.pendingRequests.has(msgId)) {
+        // biome-ignore lint/style/noNonNullAssertion: 肯定有
+        const req = this.pendingRequests.get(msgId)!;
+        clearTimeout(req.timer);
+        let isHandled = false;
+
+        if (resp.type === "ERROR") {
+          req.reject(new Error(resp.error));
+          this.pendingRequests.delete(msgId);
+          return;
+        }
+
+        if (resp.type === "ACK") {
+          req.resolve();
+          isHandled = true;
+        } else if (resp.type === "SEEK_DONE") {
+          req.resolve();
+          isHandled = true;
+        } else if (resp.type === "EXPORT_WAV_DONE") {
+          req.resolve(resp.blob);
+          isHandled = true;
+        }
+
+        if (isHandled) {
+          this.pendingRequests.delete(msgId);
+          if (resp.type === "ACK" || resp.type === "EXPORT_WAV_DONE") {
+            return;
+          }
+        }
+      }
+
+      if (resp.type === "SEEK_NET") {
+        if (this.isStreaming && this.ringBuffer && this.currentUrl) {
+          if (this.fetchController) {
+            this.fetchController.abort();
+          }
+          this.ringBuffer.reset();
+          this.runFetchLoop(this.currentUrl, resp.seekOffset, this.fileSize);
+        }
+        return;
+      }
+
+      switch (resp.type) {
+        case "ERROR":
+          this.dispatch("error", { originalEvent: new Event("error"), errorCode: 3 });
+          break;
+        case "METADATA":
+          this.metadata = {
+            sampleRate: resp.sampleRate,
+            channels: resp.channels,
+            duration: resp.duration,
+            metadata: resp.metadata,
+            encoding: resp.encoding,
+            coverUrl: resp.coverUrl,
+            bitsPerSample: resp.bitsPerSample,
+          };
+          if (this.audioCtx) {
+            const now = this.audioCtx.currentTime;
+            this.syncTimeAnchor(now, 0);
+            this.nextStartTime = now;
+          }
+          this.dispatch("canplay");
+          break;
+        case "CHUNK":
+          if (this.isPendingSeek) {
+            // console.warn("丢弃了一块过时音频");
+            return;
+          }
+          if (this.metadata) {
+            this.scheduleChunk(
+              resp.data,
+              this.metadata.sampleRate,
+              this.metadata.channels,
+              resp.startTime,
+            );
+
+            if (this.audioCtx) {
+              const bufferedDuration = this.nextStartTime - this.audioCtx.currentTime;
+              if (bufferedDuration > HIGH_WATER_MARK && !this.isWorkerPaused) {
+                this.isWorkerPaused = true;
+                this.requestWorker({
+                  type: "PAUSE",
+                }).catch((e) => {
+                  console.error("[Player] Failed to pause worker for high water mark:", e);
+                  this.isWorkerPaused = false;
+                });
+              }
+            }
+          }
+          break;
+        case "EOF":
+          this.isDecodingFinished = true;
+          this.checkIfEnded();
+          break;
+        case "SEEK_DONE":
+          this.isPendingSeek = false;
+          if (this.audioCtx) {
+            const now = this.audioCtx.currentTime;
+            this.isWorkerPaused = false;
+            this.nextStartTime = now;
+            this.syncTimeAnchor(now, resp.time);
+          }
+          this.dispatch("seeked");
+          break;
+      }
+    };
+  }
+
+  private notifyWorkerSeek() {
+    if (this.sabHeader) {
+      Atomics.add(this.sabHeader, IDX_SEEK_GEN, 1);
+      Atomics.notify(this.sabHeader, IDX_SEEK_GEN, 1);
+    }
+  }
+
+  private scheduleChunk(
+    planarData: Float32Array,
+    sampleRate: number,
+    channels: number,
+    chunkStartTime: number,
+  ) {
+    if (!this.audioCtx || !this.inputNode) return;
+    const ctx = this.audioCtx;
+
+    const safeChannels = channels || 1;
+    const frameCount = planarData.length / safeChannels;
+
+    const audioBuffer = ctx.createBuffer(safeChannels, frameCount, sampleRate);
+
+    for (let ch = 0; ch < safeChannels; ch++) {
+      const chData = audioBuffer.getChannelData(ch);
+      const start = ch * frameCount;
+      chData.set(planarData.subarray(start, start + frameCount));
+    }
+
+    const now = this.audioCtx.currentTime;
+
+    if (this.nextStartTime < now) {
+      this.nextStartTime = now;
+    }
+
+    this.syncTimeAnchor(this.nextStartTime, chunkStartTime);
+
+    const source = ctx.createBufferSource();
+    source.buffer = audioBuffer;
+    source.connect(this.inputNode);
+
+    source.start(this.nextStartTime);
+
+    this.nextStartTime += audioBuffer.duration;
+
+    this.activeSources.push(source);
+
+    source.onended = () => {
+      const index = this.activeSources.indexOf(source);
+      if (index !== -1) {
+        this.activeSources.splice(index, 1);
+      }
+
+      if (this.audioCtx && !this.isDecodingFinished) {
+        const bufferedDuration = this.nextStartTime - this.audioCtx.currentTime;
+        if (bufferedDuration < LOW_WATER_MARK && this.isWorkerPaused) {
+          this.isWorkerPaused = false;
+          this.requestWorker({ type: "RESUME" }).catch((err) => {
+            console.error("[Player] Failed to resume worker for low water mark:", err);
+            this.isWorkerPaused = true;
+          });
+        }
+      }
+
+      if (this.activeSources.length === 0) {
+        if (this.isDecodingFinished) {
+          this.checkIfEnded();
+        } else if (this.playerState === "playing") {
+          this.dispatch("waiting");
+        }
+      }
+
+      this.checkIfEnded();
+    };
+  }
+
+  private checkIfEnded() {
+    if (this.state !== "playing") return;
+    if (this.activeSources.length > 0) return;
+    if (!this.isDecodingFinished) return;
+
+    this.dispatch("ended");
+  }
+
+  private syncTimeAnchor(wallTime: number, sourceTime: number) {
+    this.anchorWallTime = wallTime;
+    this.anchorSourceTime = sourceTime;
+  }
+
   private stopActiveSources() {
-    const sources = this.activeSources;
-    this.activeSources = [];
-    for (const source of sources) {
-      source.onended = null;
+    this.activeSources.forEach((source) => {
       try {
         source.stop();
       } catch {
         // ignore
       }
-      try {
-        source.disconnect();
-      } catch {
-        // ignore
-      }
-    }
+    });
+    this.activeSources = [];
   }
 
   private startTimeUpdate() {
     this.stopTimeUpdate();
     this.timeUpdateIntervalId = setInterval(() => {
-      if (this.playerState === "playing") {
+      if (this.state === "playing") {
         this.dispatch("timeupdate");
       }
     }, 250);
@@ -665,16 +654,41 @@ export class FFmpegAudioPlayer extends BaseAudioPlayer {
     return super.dispatch(type, ...args);
   }
 
-  public override destroy() {
-    this.cancelPendingPause();
-    this.abortActiveStream();
-    this.stopActiveSources();
+  private reset() {
     this.stopTimeUpdate();
+    this.audioCtx?.suspend();
+    this.stopActiveSources();
+    this.activeSources = [];
+
+    for (const req of this.pendingRequests.values()) {
+      clearTimeout(req.timer);
+      req.reject(new Error("Player reset"));
+    }
+    this.pendingRequests.clear();
+
     this.metadata = null;
-    this.currentSource = null;
+    this.isWorkerPaused = false;
     this.isDecodingFinished = false;
-    this.pendingBytes = new Uint8Array(0);
+    this.nextStartTime = this.audioCtx ? this.audioCtx.currentTime : 0;
+    this.isPendingSeek = false;
+
+    if (this.fetchController) {
+      this.fetchController.abort();
+      this.fetchController = null;
+    }
+    this.isStreaming = false;
+    this.ringBuffer = null;
+    this.sabHeader = null;
+
     this.dispatch("emptied");
+  }
+
+  public override destroy() {
+    this.reset();
+    if (this.worker) {
+      this.worker.terminate();
+      this.worker = null;
+    }
     super.destroy();
   }
 }

@@ -111,11 +111,9 @@ pub fn run() {
             }
 
             let server_port = paths::server_port();
-            let renderer_dir = if paths.dev {
-                None
-            } else {
-                Some(paths.resources_dir.join("web"))
-            };
+            // 前端资源、托盘图标等已全部在编译期嵌入二进制，
+            // release 下由内置 HTTP 服务直接从内存提供静态文件。
+            let renderer_dir = None;
             let host = std::sync::Arc::new(bridge::TauriHost::new(handle.clone()));
             let server_ctx = splayer_server::ServerContext::new(
                 host,

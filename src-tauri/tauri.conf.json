@@ -25,11 +25,6 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "resources": {
-      "resources/web": "web",
-      "resources/tray": "tray",
-      "resources/thumbar": "thumbar"
-    },
     "category": "Music",
     "shortDescription": "A minimalist music player",
     "longDescription": "SPlayer - A minimalist music player",

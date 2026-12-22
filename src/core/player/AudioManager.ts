@@ -1,5 +1,6 @@
 import { useSettingStore } from "@/stores";
 import { checkHostEngines, hasDesktopBridge } from "@/utils/engineAvailability";
+import { checkIsolationSupport } from "@/utils/env";
 import { ref } from "vue";
 import { TypedEventTarget } from "@/utils/TypedEventTarget";
 import { AudioElementPlayer } from "../audio-player/AudioElementPlayer";
@@ -81,8 +82,8 @@ class AudioManager extends TypedEventTarget<AudioEventMap> implements IPlaybackE
       return "element";
     }
     if (audioEngine === "ffmpeg") {
-      if (hasDesktopBridge()) return "ffmpeg";
-      console.warn("[AudioManager] 当前环境不支持系统 FFmpeg 引擎，回退到 Web Audio");
+      if (checkIsolationSupport()) return "ffmpeg";
+      console.warn("[AudioManager] 环境未隔离，从 FFmpeg 回退到 Web Audio");
     }
     return "element";
   }
@@ -99,26 +100,20 @@ class AudioManager extends TypedEventTarget<AudioEventMap> implements IPlaybackE
     }
   }
 
-  /** 启动时检测宿主机工具是否仍存在，若已卸载则自动回退到 Web Audio */
+  /** 启动时检测宿主机 mpv 是否仍存在，若已卸载则自动回退到 Web Audio（FFmpeg 为内置 WASM，无需检测宿主机） */
   private async verifyHostAvailability() {
-    if (this._engineType === "element" || !hasDesktopBridge()) return;
-    const checkingType = this._engineType;
+    if (this._engineType !== "mpv" || !hasDesktopBridge()) return;
     const result = await checkHostEngines();
     // 检测期间用户可能已手动切换引擎
-    if (this._engineType !== checkingType) return;
+    if (this._engineType !== "mpv") return;
+    if (result.mpv.installed) return;
 
-    const missing =
-      (checkingType === "mpv" && !result.mpv.installed) ||
-      (checkingType === "ffmpeg" && !result.ffmpeg.installed);
-    if (!missing) return;
-
-    const toolName = checkingType === "mpv" ? "MPV" : "FFmpeg";
-    console.warn(`[AudioManager] 宿主机未检测到 ${toolName}，回退到 Web Audio 引擎`);
+    console.warn("[AudioManager] 宿主机未检测到 MPV，回退到 Web Audio 引擎");
     const settingStore = useSettingStore();
     settingStore.playbackEngine = "web-audio";
     settingStore.audioEngine = "element";
     await this.switchEngine("web-audio", "element");
-    window.$message?.warning(`宿主机未检测到 ${toolName}，已回退至 Web Audio 引擎`);
+    window.$message?.warning("宿主机未检测到 MPV，已回退至 Web Audio 引擎");
   }
 
   /**

@@ -10,23 +10,19 @@ use tauri::{
 use crate::logger;
 use crate::AppState;
 
-fn load_menu_icon(app: &AppHandle, name: &str, is_light: bool) -> Option<Image<'static>> {
-    let state = app.state::<Arc<AppState>>();
+include!(concat!(env!("OUT_DIR"), "/tray_assets.rs"));
+include!(concat!(env!("OUT_DIR"), "/thumbar_assets.rs"));
+
+fn load_menu_icon(_app: &AppHandle, name: &str, is_light: bool) -> Option<Image<'static>> {
     let suffix = if is_light { "light" } else { "dark" };
-    let path = state
-        .paths
-        .resources_dir
-        .join("tray")
-        .join(format!("{name}-{suffix}.png"));
-    let bytes = std::fs::read(&path).ok()?;
-    let img = image::load_from_memory(&bytes).ok()?.resize(16, 16, image::imageops::FilterType::Lanczos3);
+    let bytes = embedded_tray_asset(&format!("{name}-{suffix}.png"))?;
+    let img = image::load_from_memory(bytes).ok()?.resize(16, 16, image::imageops::FilterType::Lanczos3);
     let rgba = img.to_rgba8();
     let (w, h) = rgba.dimensions();
     Some(Image::new_owned(rgba.into_raw(), w, h))
 }
 
-fn load_tray_icon(app: &AppHandle) -> Option<Image<'static>> {
-    let state = app.state::<Arc<AppState>>();
+fn load_tray_icon(_app: &AppHandle) -> Option<Image<'static>> {
     let file = if cfg!(target_os = "windows") {
         "tray.ico"
     } else if cfg!(target_os = "macos") {
@@ -34,9 +30,8 @@ fn load_tray_icon(app: &AppHandle) -> Option<Image<'static>> {
     } else {
         "tray@32.png"
     };
-    let path = state.paths.resources_dir.join("tray").join(file);
-    let bytes = std::fs::read(&path).ok()?;
-    let img = image::load_from_memory(&bytes).ok()?.resize(20, 20, image::imageops::FilterType::Lanczos3);
+    let bytes = embedded_tray_asset(file)?;
+    let img = image::load_from_memory(bytes).ok()?.resize(20, 20, image::imageops::FilterType::Lanczos3);
     let rgba = img.to_rgba8();
     let (w, h) = rgba.dimensions();
     Some(Image::new_owned(rgba.into_raw(), w, h))

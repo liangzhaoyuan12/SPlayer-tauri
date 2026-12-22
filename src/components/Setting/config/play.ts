@@ -29,16 +29,14 @@ export const usePlaySettings = (): SettingConfig => {
   const settingStore = useSettingStore();
   const player = usePlayerController();
 
-  // 宿主机 ffmpeg / mpv 检测状态（通过后端终端命令查询）
+  // 宿主机 mpv 检测状态（通过后端终端命令查询；FFmpeg 为内置 WASM 引擎无需宿主机安装）
   const hostEngines = ref<{
     checked: boolean;
     loading: boolean;
-    ffmpeg: HostToolStatus;
     mpv: HostToolStatus;
   }>({
     checked: false,
     loading: false,
-    ffmpeg: { installed: false },
     mpv: { installed: false },
   });
 
@@ -67,7 +65,6 @@ export const usePlaySettings = (): SettingConfig => {
     hostEngines.value = {
       checked: true,
       loading: false,
-      ffmpeg: res.ffmpeg,
       mpv: res.mpv,
     };
   };
@@ -82,7 +79,7 @@ export const usePlaySettings = (): SettingConfig => {
     ffmpeg: {
       label: "FFmpeg",
       value: "ffmpeg",
-      tip: "调用系统 FFmpeg 的播放引擎，支持更多音频格式与倍速播放，同时保留均衡器、频谱等功能",
+      tip: "内置 FFmpeg (WASM) 播放引擎，支持更多音频格式，同时保留均衡器、频谱等功能",
     },
     mpv: {
       label: "MPV",
@@ -99,40 +96,13 @@ export const usePlaySettings = (): SettingConfig => {
     return audioEngineData[settingStore.audioEngine as keyof typeof audioEngineData]?.tip;
   });
 
-  const ffmpegState = computed<EngineState>(() => {
-    const hostInstalled = hostEngines.value.ffmpeg.installed;
-    const detail = toolDetail(hostEngines.value.ffmpeg);
-
-    if (!isDesktopBridge) {
-      return {
-        available: false,
-        reason: "当前环境不支持 FFmpeg 引擎（仅桌面端可用）",
-        hostText: "ffmpeg 不可用（网页环境无法调用系统 ffmpeg）",
-      };
-    }
-
-    if (hostEngines.value.loading || !hostEngines.value.checked) {
-      return {
-        available: false,
-        reason: "正在通过终端检测宿主机是否安装 ffmpeg…",
-        hostText: "正在检测宿主机 ffmpeg…",
-      };
-    }
-
-    if (!hostInstalled) {
-      return {
-        available: false,
-        reason: "宿主机未检测到 ffmpeg，请先在终端安装 FFmpeg 并确保其在 PATH 中",
-        hostText: "ffmpeg 不可用（未检测到命令）",
-      };
-    }
-
-    return {
-      available: true,
-      reason: "",
-      hostText: `ffmpeg 可用${detail ? `（${detail}）` : ""}`,
-    };
-  });
+  // FFmpeg 为应用内置的 WASM 实现，随安装包一起分发且不依赖宿主机，
+  // 在设置页中始终显示可用。
+  const ffmpegState = computed<EngineState>(() => ({
+    available: true,
+    reason: "",
+    hostText: "内置 FFmpeg (WASM) 可用（无需宿主机安装）",
+  }));
 
   const mpvState = computed<EngineState>(() => {
     const hostInstalled = hostEngines.value.mpv.installed;
@@ -175,7 +145,7 @@ export const usePlaySettings = (): SettingConfig => {
     {
       label: "FFmpeg",
       value: "ffmpeg",
-      disabled: !ffmpegState.value.available,
+      disabled: false,
     },
     {
       label: "MPV",
@@ -192,16 +162,6 @@ export const usePlaySettings = (): SettingConfig => {
     node: VNodeChild;
     option: SelectOption;
   }) => {
-    if (option.value === "ffmpeg" && option.disabled) {
-      return h(
-        NTooltip,
-        { placement: "left", keepAliveOnHover: false },
-        {
-          trigger: () => h("div", { style: "cursor: not-allowed;" }, [node]),
-          default: () => ffmpegState.value.reason || "宿主机未检测到 ffmpeg",
-        },
-      );
-    }
     if (option.value === "mpv" && option.disabled) {
       return h(
         NTooltip,
@@ -220,23 +180,28 @@ export const usePlaySettings = (): SettingConfig => {
     settingStore.playbackEngine === "mpv" ? "mpv" : settingStore.audioEngine,
   );
 
-  // 宿主机检测结果摘要（显示在设置项描述中）
+  // 引擎状态摘要（显示在设置项描述中）
   const hostCheckSummary = computed(() => {
-    if (!isDesktopBridge) return "宿主机检测：当前为网页环境，无法通过终端检测 ffmpeg / mpv";
-    if (hostEngines.value.loading || !hostEngines.value.checked) {
-      return "宿主机检测中…";
+    if (!isDesktopBridge) {
+      return `FFmpeg：${ffmpegState.value.hostText}；MPV 仅桌面端可用`;
     }
-    return `宿主机检测：${ffmpegState.value.hostText}；${mpvState.value.hostText}`;
+    if (hostEngines.value.loading || !hostEngines.value.checked) {
+      return `FFmpeg：${ffmpegState.value.hostText}；正在检测宿主机 mpv…`;
+    }
+    return `FFmpeg：${ffmpegState.value.hostText}；宿主机 mpv：${mpvState.value.hostText}`;
   });
 
   const hostCheckSummaryStyle = computed(() => {
-    if (!isDesktopBridge) return "color: var(--n-warning-color);";
     if (hostEngines.value.loading || !hostEngines.value.checked) {
       return "color: var(--n-text-color-3);";
     }
-    return hostEngines.value.ffmpeg.installed && hostEngines.value.mpv.installed
-      ? "color: var(--n-success-color);"
-      : "color: var(--n-warning-color);";
+    if (!ffmpegState.value.available && !mpvState.value.available) {
+      return "color: var(--n-warning-color);";
+    }
+    if (isDesktopBridge && !mpvState.value.available) {
+      return "color: var(--n-warning-color);";
+    }
+    return "color: var(--n-success-color);";
   });
 
   // 引擎设置项描述
@@ -256,11 +221,6 @@ export const usePlaySettings = (): SettingConfig => {
     if (isSwitchingEngine) return;
     if (value === audioEngineSelectValue.value) return;
 
-    if (value === "ffmpeg" && !ffmpegState.value.available) {
-      window.$message.warning(ffmpegState.value.reason || "当前环境不支持 FFmpeg 引擎");
-      void refreshHostEngines();
-      return;
-    }
     if (value === "mpv" && !mpvState.value.available) {
       window.$message.warning(mpvState.value.reason || "当前环境不支持 MPV 引擎");
       void refreshHostEngines();
@@ -302,7 +262,13 @@ export const usePlaySettings = (): SettingConfig => {
         settingStore.playbackEngine = "web-audio";
         settingStore.audioEngine = "element";
       }
-      window.$message.success(`已切换播放引擎为 ${engineLabels[actualType]}，无需重启`);
+      if (value === "ffmpeg" && actualType !== "ffmpeg") {
+        window.$message.warning(
+          "当前环境不支持 FFmpeg（需要跨源隔离与 SharedArrayBuffer），已回退至 Web Audio",
+        );
+      } else {
+        window.$message.success(`已切换播放引擎为 ${engineLabels[actualType]}，无需重启`);
+      }
       if (isElectron) void getOutputDevices();
     } catch (error) {
       console.error("切换播放引擎失败:", error);

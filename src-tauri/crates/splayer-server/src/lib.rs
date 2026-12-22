@@ -1,5 +1,5 @@
 pub mod control;
-pub mod ffmpeg_stream;
+pub mod embedded;
 pub mod host_tools;
 pub mod host;
 pub mod http_util;
@@ -82,7 +82,6 @@ pub fn build_router(ctx: Arc<ServerContext>) -> Router {
     let stateful = Router::new()
         .route("/api", get(api_info))
         .merge(control::routes())
-        .merge(ffmpeg_stream::routes())
         .merge(qqmusic::routes())
         .merge(unblock::routes())
         .merge(local::routes())
@@ -93,12 +92,12 @@ pub fn build_router(ctx: Arc<ServerContext>) -> Router {
     let netease_nested = Router::new().nest("/api/netease", netease::nested_router(ctx.clone()));
 
     let mut app = stateful.merge(netease_nested);
-    if let Some(dir) = &ctx.renderer_dir {
-        if dir.exists() {
-            app = app.fallback_service(ServeDir::new(dir).append_index_html_on_directories(true));
-        } else {
-            app = app.fallback(not_found);
-        }
+    let has_dir = ctx.renderer_dir.as_ref().is_some_and(|dir| dir.exists());
+    if let Some(dir) = ctx.renderer_dir.as_ref().filter(|_| has_dir) {
+        app = app.fallback_service(ServeDir::new(dir).append_index_html_on_directories(true));
+    } else if !ctx.dev {
+        // release 模式：前端产物在编译期已嵌入二进制，直接从内存返回
+        app = app.fallback(embedded::serve_embedded);
     } else {
         app = app.fallback(not_found);
     }

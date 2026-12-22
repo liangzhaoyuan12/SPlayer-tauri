@@ -1,4 +1,4 @@
-export type HostEngineName = "ffmpeg" | "mpv";
+export type HostEngineName = "mpv";
 
 export interface HostToolStatus {
   /** 宿主机 PATH 中是否存在该程序 */
@@ -10,7 +10,6 @@ export interface HostToolStatus {
 }
 
 export interface HostEnginesResult {
-  ffmpeg: HostToolStatus;
   mpv: HostToolStatus;
   platform?: string;
 }
@@ -20,11 +19,10 @@ export const hasDesktopBridge = (): boolean => {
   return typeof window !== "undefined" && !!window?.electron?.ipcRenderer;
 };
 
-/** 通过后端终端命令检测宿主机是否安装 ffmpeg / mpv */
+/** 通过后端终端命令检测宿主机是否安装 mpv（FFmpeg 为内置 WASM，无需检测宿主机） */
 export const checkHostEngines = async (): Promise<HostEnginesResult> => {
   if (!hasDesktopBridge()) {
     return {
-      ffmpeg: { installed: false },
       mpv: { installed: false },
       platform: "web",
     };
@@ -41,14 +39,12 @@ export const checkHostEngines = async (): Promise<HostEnginesResult> => {
       };
     };
     return {
-      ffmpeg: normalize(res?.ffmpeg),
       mpv: normalize(res?.mpv),
       platform: typeof res?.platform === "string" ? res.platform : undefined,
     };
   } catch (error) {
     console.warn("[EngineAvailability] 宿主机引擎检测失败:", error);
     return {
-      ffmpeg: { installed: false },
       mpv: { installed: false },
     };
   }

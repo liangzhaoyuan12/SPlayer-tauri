@@ -14,7 +14,7 @@
   "type": "module",
   "scripts": {
     "dev:web": "vite --port 14558 --strictPort",
-    "build:web": "vue-tsc --noEmit -p tsconfig.web.json && vite build --emptyOutDir=false",
+    "build:web": "vue-tsc --noEmit -p tsconfig.web.json && vite build",
     "prepare:web": "tsx scripts/prepare-web.ts",
     "dev": "tauri dev",
     "build": "tauri build",
