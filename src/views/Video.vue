@@ -144,6 +144,7 @@ import { usePlayerController } from "@/core/player/PlayerController";
 import Plyr from "plyr";
 import "plyr/dist/plyr.css";
 import { formatTimestamp } from "@/utils/time";
+import { toPlayableUrl } from "@/utils/tauriUrl";
 
 const router = useRouter();
 const player = usePlayerController();
@@ -247,10 +248,13 @@ const getVideoData = async (id: number, type: "mv" | "video") => {
     const requests = brs.map(async (v: any) => {
       try {
         const result = await videoUrl(id, type, v.br);
+        const url = result?.data?.url;
+        if (!url) return null;
         return {
-          src: result.data.url.replace(/^http:/, "https:"),
+          // 通过本地同源代理转发，避免 COEP 拦截跨域媒体资源及混合内容限制
+          src: toPlayableUrl(url),
           type: "video/mp4",
-          size: result.data.r,
+          size: result.data.r ?? v.br,
         };
       } catch (error) {
         console.error("视频地址加载失败：", error);
@@ -258,6 +262,10 @@ const getVideoData = async (id: number, type: "mv" | "video") => {
       }
     });
     const sources = (await Promise.all(requests)).filter((source) => source !== null);
+    if (isEmpty(sources)) {
+      window.$message.error("播放地址获取失败");
+      return;
+    }
     // 更改播放地址
     videoPlayer.value.source = {
       type: "video",

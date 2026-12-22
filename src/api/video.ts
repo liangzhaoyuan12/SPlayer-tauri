@@ -12,7 +12,7 @@ export const videoDetail = (id: number, type: "mv" | "video") => {
 export const videoUrl = (id: number, type: "mv" | "video", r: number) => {
   return request({
     url: `/${type}/url`,
-    params: { id, r },
+    params: type === "mv" ? { id, r } : { id, res: r },
   });
 };
 
