@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use splayer_server::HostBridge;
+use tauri::http::{HeaderName, HeaderValue, Response as HttpResponse, StatusCode};
 use tauri::{AppHandle, Manager};
 
 use crate::logger;
@@ -96,4 +97,72 @@ pub fn receiver_alive(app: &AppHandle) -> bool {
 pub fn set_quitting_flag(app: &AppHandle) {
     let state = app.state::<Arc<AppState>>();
     state.quitting.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+
+fn text_response(status: u16, message: &str) -> HttpResponse<Vec<u8>> {
+    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    HttpResponse::builder()
+        .status(status)
+        .header("Content-Type", "text/plain; charset=utf-8")
+        .header("Cross-Origin-Resource-Policy", "cross-origin")
+        .header("Access-Control-Allow-Origin", "*")
+        .body(message.as_bytes().to_vec())
+        .unwrap_or_else(|_| HttpResponse::new(Vec::new()))
+}
+
+/// 处理 `splayer-media://`（Windows 下为 `http://splayer-media.localhost/`）自定义协议请求，
+/// 在进程内复用 API 路由完成本地文件 / 远程流 / 代理请求，不经过任何本地端口。
+pub async fn handle_media_protocol(
+    server: Arc<splayer_server::ServerContext>,
+    request: tauri::http::Request<Vec<u8>>,
+) -> HttpResponse<Vec<u8>> {
+    let route = request.uri().path().trim_start_matches('/').to_string();
+    let api_path = match route.as_str() {
+        "local-file" | "proxy" | "remote-stream" => format!("/api/{route}"),
+        _ => return text_response(404, "Not Found"),
+    };
+    let uri = match request.uri().query() {
+        Some(query) => format!("{api_path}?{query}"),
+        None => api_path,
+    };
+    let method = request.method().as_str().to_string();
+    let headers: Vec<(String, String)> = request
+        .headers()
+        .iter()
+        .filter_map(|(name, value)| {
+            value
+                .to_str()
+                .ok()
+                .map(|value| (name.as_str().to_string(), value.to_string()))
+        })
+        .collect();
+    let body = request.into_body();
+    match splayer_server::dispatch(server, &method, &uri, headers, body).await {
+        Ok(result) => {
+            let status = StatusCode::from_u16(result.status).unwrap_or(StatusCode::BAD_GATEWAY);
+            let mut builder = HttpResponse::builder()
+                .status(status)
+                .header("Cross-Origin-Resource-Policy", "cross-origin")
+                .header("Access-Control-Allow-Origin", "*");
+            for (name, value) in result.headers {
+                if name.eq_ignore_ascii_case("cross-origin-resource-policy") {
+                    continue;
+                }
+                if let (Ok(name), Ok(value)) = (
+                    HeaderName::from_bytes(name.as_bytes()),
+                    HeaderValue::from_str(&value),
+                ) {
+                    builder = builder.header(name, value);
+                }
+            }
+            builder
+                .body(result.body)
+                .unwrap_or_else(|_| text_response(502, "Bad Gateway"))
+        }
+        Err(error) => {
+            logger::error("media", &format!("media protocol request failed: {error}"));
+            text_response(502, "Bad Gateway")
+        }
+    }
 }

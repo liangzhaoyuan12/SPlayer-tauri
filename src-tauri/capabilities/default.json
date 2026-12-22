@@ -1,11 +1,13 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for SPlayer windows including remote localhost origins",
-  "windows": ["main", "lyric", "taskbar-lyric", "login"],
-  "remote": {
-    "urls": ["http://localhost:14558/*", "http://localhost:25884/*"]
-  },
+  "description": "Default capability for SPlayer windows",
+  "windows": [
+    "main",
+    "lyric",
+    "taskbar-lyric",
+    "login"
+  ],
   "permissions": [
     "core:default",
     "core:window:default",
@@ -18,6 +20,7 @@
     "deep-link:default",
     "allow-ipc-invoke",
     "allow-ipc-send",
+    "allow-api-request",
     "allow-win-set-title",
     "allow-start-dragging",
     "allow-open-external"

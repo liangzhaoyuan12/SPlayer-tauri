@@ -333,9 +333,9 @@ pub fn process_music_list(tracks: Vec<MusicTrack>, cover_dir: &Path) -> Vec<Valu
         .map(|track| {
             let cover = track.cover.as_ref().map(|c| {
                 let full = cover_dir.join(c);
-                format!(
-                    "http://localhost:25884/api/local-file?path={}",
-                    urlencoding::encode(&full.to_string_lossy())
+                splayer_server::media_url(
+                    "local-file",
+                    &format!("path={}", urlencoding::encode(&full.to_string_lossy())),
                 )
             });
             json!({

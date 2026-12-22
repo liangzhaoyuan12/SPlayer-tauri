@@ -1,5 +1,6 @@
 import { toError } from "@/utils/error";
 import { toPlayableUrl } from "@/utils/tauriUrl";
+import { mediaUrlToApiPath } from "@/utils/mediaUrl";
 import { type GetDetail } from "@/utils/TypedEventTarget";
 import { AudioErrorCode, BaseAudioPlayer, type AudioEventMap } from "../BaseAudioPlayer";
 import { EngineCapabilities } from "../IPlaybackEngine";
@@ -172,7 +173,12 @@ export class FFmpegAudioPlayer extends BaseAudioPlayer {
       this.worker = new FFmpegWorker();
       let file: File | null = url instanceof File ? url : null;
 
-      if (typeof url === "string" && (url.startsWith("file://") || url.startsWith("/api/local-file"))) {
+      if (
+        typeof url === "string" &&
+        (url.startsWith("file://") ||
+          url.startsWith("/api/local-file") ||
+          mediaUrlToApiPath(url)?.startsWith("/api/local-file"))
+      ) {
         const response = await fetch(url);
         if (!response.ok) {
           throw new Error(`Failed to load local file: ${response.statusText}`);

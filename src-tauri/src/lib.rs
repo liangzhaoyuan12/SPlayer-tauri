@@ -29,7 +29,7 @@ pub async fn shutdown_services(app: &AppHandle) {
     }
     state.mpv.stop().await;
     state.mpv.terminate();
-    let _ = state.socket.stop_socket().await;
+    state.server.socket.stop(&state.server).await;
     logger::info("process", "All services stopped");
 }
 
@@ -63,9 +63,25 @@ pub fn run() {
         )
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .register_asynchronous_uri_scheme_protocol("splayer-media", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let response = match app.try_state::<Arc<AppState>>() {
+                    Some(state) => {
+                        bridge::handle_media_protocol(state.server.clone(), request).await
+                    }
+                    None => tauri::http::Response::builder()
+                        .status(503)
+                        .body(Vec::new())
+                        .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
+                };
+                responder.respond(response);
+            });
+        })
         .invoke_handler(tauri::generate_handler![
             ipc::ipc_invoke,
             ipc::ipc_send,
+            ipc::api::api_request,
             ipc::win_set_title,
             ipc::start_dragging,
             ipc::open_external
@@ -96,13 +112,13 @@ pub fn run() {
                 });
             let defaults = store::build_defaults(&paths.user_data_dir, work_area);
             let store = Store::load(paths.config_file.clone(), defaults);
-            let bridge_token = uuid::Uuid::new_v4().simple().to_string();
+            let host = Arc::new(bridge::TauriHost::new(handle.clone()));
+            let server_ctx = splayer_server::ServerContext::new(host);
             let state = Arc::new(AppState::new(
                 &handle,
                 paths.clone(),
                 store,
-                bridge_token.clone(),
-                paths::server_port(),
+                server_ctx.clone(),
             ));
             app.manage(state.clone());
 
@@ -110,36 +126,14 @@ pub fn run() {
                 logger::warn("system", &format!("Media integration init failed: {e}"));
             }
 
-            let server_port = paths::server_port();
-            // 前端资源、托盘图标等已全部在编译期嵌入二进制，
-            // release 下由内置 HTTP 服务直接从内存提供静态文件。
-            let renderer_dir = None;
-            let host = std::sync::Arc::new(bridge::TauriHost::new(handle.clone()));
-            let server_ctx = splayer_server::ServerContext::new(
-                host,
-                bridge_token.clone(),
-                paths.dev,
-                renderer_dir,
-                server_port,
-            );
-            match tauri::async_runtime::block_on(splayer_server::bind_and_spawn(
-                server_ctx,
-                "127.0.0.1",
-                server_port,
-            )) {
-                Ok(_) => {
-                    logger::info(
-                        "server",
-                        &format!("Rust API server listening on http://127.0.0.1:{server_port}"),
-                    );
+            // API 全部在进程内通过 Tauri IPC 调用，不再启动本地 HTTP 端口。
+            logger::info("server", "Rust API ready (in-process Tauri IPC)");
+            let warm_ctx = server_ctx.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(error) = warm_ctx.xeapi.ensure_ready(&warm_ctx.direct_client).await {
+                    warm_ctx.log_error("server", &format!("xeapi warmup failed: {error}"));
                 }
-                Err(e) => {
-                    logger::error("server", &format!("Failed to start API server: {e}"));
-                }
-            }
-            state
-                .socket
-                .configure(&format!("http://127.0.0.1:{server_port}"), &bridge_token);
+            });
 
             let _main = windows::create_main_window(&handle, &state);
 
@@ -157,8 +151,12 @@ pub fn run() {
                         .store_get("websocket.port")
                         .and_then(|v| v.as_u64())
                         .unwrap_or(25885) as u16;
-                    let res = state_ws.socket.start_socket(port).await;
-                    let ok = res.get("success").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let res = state_ws
+                        .server
+                        .socket
+                        .start(state_ws.server.clone(), port, true)
+                        .await;
+                    let ok = res.is_ok();
                     if !ok {
                         state_ws.store_set("websocket.enabled", serde_json::json!(false));
                         logger::warn("socket", "WebSocket 自动启动失败，已禁用");

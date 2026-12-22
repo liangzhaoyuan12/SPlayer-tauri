@@ -5,6 +5,7 @@ use crate::logger;
 use crate::AppState;
 use std::sync::Arc;
 
+pub mod api;
 pub mod cache;
 pub mod engine;
 pub mod file;
@@ -192,7 +193,11 @@ pub async fn handle_send(app: &AppHandle, from: &str, channel: &str, args: Vec<V
                     || ch == "play-song-change"
                     || ch == "set-progress"
                 {
-                    state.socket.emit(&ch, args_for_socket).await;
+                    if let Some(message) =
+                        splayer_server::socket::build_broadcast_message(&ch, &args_for_socket)
+                    {
+                        state.server.socket.broadcast_text(&message.to_string());
+                    }
                 }
             });
         }

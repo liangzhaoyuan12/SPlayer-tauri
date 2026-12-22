@@ -8,7 +8,6 @@ import viteCompression from "vite-plugin-compression";
 import wasm from "vite-plugin-wasm";
 
 const WEB_PORT = 14558;
-const SERVER_PORT = 25884;
 
 const crossOriginIsolationHeaders = (): Plugin => ({
   name: "splayer-cross-origin-isolation",
@@ -82,13 +81,6 @@ export default defineConfig({
   server: {
     port: WEB_PORT,
     strictPort: true,
-    proxy: {
-      "/api": {
-        target: `http://127.0.0.1:${SERVER_PORT}`,
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/api/, "/api"),
-      },
-    },
     watch: {
       ignored: ["**/src-tauri/**"],
     },

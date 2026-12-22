@@ -1,6 +1,7 @@
 import type { SongType, LocalPlaylistType } from "@/types/main";
 import { cloneDeep } from "lodash-es";
 import localforage from "localforage";
+import { isMediaUrl } from "@/utils/mediaUrl";
 
 // localDB
 const localDB = localforage.createInstance({
@@ -81,7 +82,9 @@ const createLocalStore = () => {
     }
     try {
       const response = await fetch(
-        /^https?:\/\//i.test(coverUrl) && !/^https?:\/\/(localhost|127\.0\.0\.1)/i.test(coverUrl)
+        !isMediaUrl(coverUrl) &&
+          /^https?:\/\//i.test(coverUrl) &&
+          !/^https?:\/\/(localhost|127\.0\.0\.1)/i.test(coverUrl)
           ? `/api/proxy?url=${encodeURIComponent(coverUrl)}`
           : coverUrl,
       );

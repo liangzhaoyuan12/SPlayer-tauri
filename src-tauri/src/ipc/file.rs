@@ -67,10 +67,9 @@ pub async fn handle_invoke(
         }
         "get-music-metadata" => {
             let path = super::str_arg(args, 0);
-            state
-                .socket
-                .post_internal_raw("/__internal/metadata", json!({"path": path}))
+            tokio::task::spawn_blocking(move || splayer_server::metadata::get_metadata_blocking(&path))
                 .await
+                .map_err(|e| e.to_string())?
         }
         "set-music-metadata" => {
             let path = super::str_arg(args, 0);
@@ -124,17 +123,18 @@ pub async fn handle_invoke(
         }
         "get-music-lyric" => {
             let path = super::str_arg(args, 0);
-            state
-                .socket
-                .post_internal_raw("/__internal/lyric", json!({"path": path}))
+            tokio::task::spawn_blocking(move || splayer_server::metadata::get_lyric_blocking(&path))
                 .await
+                .map_err(|e| e.to_string())?
         }
         "get-music-cover" => {
             let path = super::str_arg(args, 0);
-            state
-                .socket
-                .post_internal_raw("/__internal/cover", json!({"path": path}))
-                .await
+            let cover = tokio::task::spawn_blocking(move || {
+                splayer_server::metadata::get_cover_blocking(&path)
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            Ok(cover.unwrap_or(Value::Null))
         }
         "read-local-lyric" => {
             let lyric_dirs: Vec<String> = args
@@ -142,11 +142,12 @@ pub async fn handle_invoke(
                 .and_then(|v| v.as_array())
                 .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
                 .unwrap_or_default();
-            let id = args.get(1).and_then(|v| v.as_i64()).unwrap_or(0);
-            state
-                .socket
-                .post_internal_raw("/__internal/local-lyric", json!({"lyricDirs": lyric_dirs, "id": id}))
-                .await
+            let id = args.get(1).and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u64;
+            tokio::task::spawn_blocking(move || {
+                splayer_server::metadata::read_local_lyric_blocking(&lyric_dirs, id)
+            })
+            .await
+            .map_err(|e| e.to_string())
         }
         "delete-file" => {
             let path = super::str_arg(args, 0);

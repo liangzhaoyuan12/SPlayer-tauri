@@ -2,11 +2,11 @@
 
 ## 概述
 
-本软件提供了本地 HTTP API 服务，用于控制播放器和访问音乐服务。默认端口为 `25884`
+桌面客户端已移除本地 HTTP API 服务（原 `25884` 端口）与浏览器访问入口，所有接口仅在应用进程内通过 Tauri IPC 调用，不再监听本地 HTTP 端口。以下内容仅作为进程内接口路径与响应结构参考。
 
 ## 基础信息
 
-- **基础 URL**: `http://localhost:25884`
+- **调用方式**: 应用进程内 Tauri IPC（不再提供 HTTP Base URL）
 - **API 前缀**: `/api`
 - **响应格式**: JSON
 
@@ -346,56 +346,14 @@
 
 ### 使用示例
 
-#### cURL 示例
-
-```bash
-# 播放
-curl http://localhost:25884/api/control/play
-
-# 暂停
-curl http://localhost:25884/api/control/pause
-
-# 下一曲
-curl http://localhost:25884/api/control/next
-
-# 获取状态
-curl http://localhost:25884/api/control/status
-```
-
-#### JavaScript 示例
-
-```javascript
-// 播放
-fetch("http://localhost:25884/api/control/play")
-  .then((res) => res.json())
-  .then((data) => console.log(data));
-
-// 获取状态
-fetch("http://localhost:25884/api/control/status")
-  .then((res) => res.json())
-  .then((data) => console.log(data));
-```
-
-#### Python 示例
-
-```python
-import requests
-
-# 播放
-response = requests.get('http://localhost:25884/api/control/play')
-print(response.json())
-
-# 获取状态
-response = requests.get('http://localhost:25884/api/control/status')
-print(response.json())
-```
+本地 HTTP 端口已移除，前端通过 Tauri IPC / `splayer-media://` 自定义协议在进程内调用，不再提供 cURL、Python 等外部调用方式。
 
 ---
 
 ## 注意事项
 
 1. 所有接口仅在应用程序运行时可用
-2. HTTP API 默认端口为 `25884`，可在环境变量 `VITE_SERVER_PORT` 中配置
+2. 本地 HTTP API 端口已移除，所有接口仅在应用进程内通过 Tauri IPC / 自定义协议调用
 3. WebSocket API 默认端口为 `25885`，可在应用程序设置中修改
 4. 解锁接口仅供学习使用，请勿用于商业用途
 5. 网易云音乐 API 需要登录后才能使用部分功能

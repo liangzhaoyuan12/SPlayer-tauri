@@ -1,9 +1,7 @@
 pub mod control;
-pub mod embedded;
-pub mod host_tools;
 pub mod host;
+pub mod host_tools;
 pub mod http_util;
-pub mod internal;
 pub mod kwdes;
 pub mod local;
 pub mod metadata;
@@ -21,16 +19,18 @@ pub mod xeapi;
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::{HeaderValue, Request, StatusCode};
-use axum::middleware::{self, Next};
+use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::{json, Value};
-use tower_http::services::ServeDir;
+use tower::ServiceExt;
 
 pub use host::{HostBridge, StandaloneHost};
 pub use state::ServerContext;
+
+/// 进程内 API 分发的最大响应体大小（512 MiB）。
+pub const MAX_DISPATCH_BODY: usize = 512 * 1024 * 1024;
 
 async fn api_info() -> Json<Value> {
     Json(json!({
@@ -46,38 +46,11 @@ async fn api_info() -> Json<Value> {
     }))
 }
 
-async fn isolation_headers(req: Request<Body>, next: Next) -> Response {
-    let url = req.uri().to_string();
-    let referer = req
-        .headers()
-        .get("referer")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    let is_desktop_lyric =
-        url.contains("win=desktop-lyric") || referer.contains("win=desktop-lyric");
-    let mut response = next.run(req).await;
-    if !is_desktop_lyric {
-        let headers = response.headers_mut();
-        headers.insert(
-            "Cross-Origin-Opener-Policy",
-            HeaderValue::from_static("same-origin"),
-        );
-        headers.insert(
-            "Cross-Origin-Embedder-Policy",
-            HeaderValue::from_static("require-corp"),
-        );
-        headers.insert(
-            "Cross-Origin-Resource-Policy",
-            HeaderValue::from_static("cross-origin"),
-        );
-    }
-    response
-}
-
 async fn not_found() -> Response {
     (StatusCode::NOT_FOUND, "Not Found").into_response()
 }
 
+/// 构建纯 API 路由（不包含任何静态资源 / 页面托管）。
 pub fn build_router(ctx: Arc<ServerContext>) -> Router {
     let stateful = Router::new()
         .route("/api", get(api_info))
@@ -86,49 +59,72 @@ pub fn build_router(ctx: Arc<ServerContext>) -> Router {
         .merge(unblock::routes())
         .merge(local::routes())
         .merge(proxy::routes())
-        .merge(internal::routes())
         .with_state(ctx.clone());
 
-    let netease_nested = Router::new().nest("/api/netease", netease::nested_router(ctx.clone()));
+    let netease_nested = Router::new().nest("/api/netease", netease::nested_router(ctx));
 
-    let mut app = stateful.merge(netease_nested);
-    let has_dir = ctx.renderer_dir.as_ref().is_some_and(|dir| dir.exists());
-    if let Some(dir) = ctx.renderer_dir.as_ref().filter(|_| has_dir) {
-        app = app.fallback_service(ServeDir::new(dir).append_index_html_on_directories(true));
-    } else if !ctx.dev {
-        // release 模式：前端产物在编译期已嵌入二进制，直接从内存返回
-        app = app.fallback(embedded::serve_embedded);
-    } else {
-        app = app.fallback(not_found);
-    }
-    app.layer(middleware::from_fn(isolation_headers))
+    stateful.merge(netease_nested).fallback(not_found)
 }
 
-/// Bind the listener and spawn the axum server on the current tokio runtime.
-pub async fn bind_and_spawn(
+/// 进程内请求分发结果，供 Tauri IPC 命令与自定义协议处理器复用。
+#[derive(Debug, Clone)]
+pub struct DispatchResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+/// 在进程内直接调用 API 路由，不经过任何本地端口或网络监听。
+pub async fn dispatch(
     ctx: Arc<ServerContext>,
-    host: &str,
-    port: u16,
-) -> Result<tokio::task::JoinHandle<()>, String> {
-    let listener = tokio::net::TcpListener::bind((host, port))
+    method: &str,
+    uri: &str,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+) -> Result<DispatchResponse, String> {
+    let mut builder = Request::builder().method(method).uri(uri);
+    for (name, value) in headers {
+        if let (Ok(name), Ok(value)) = (
+            axum::http::HeaderName::try_from(name.as_str()),
+            axum::http::HeaderValue::try_from(value.as_str()),
+        ) {
+            builder = builder.header(name, value);
+        }
+    }
+    let request = builder
+        .body(Body::from(body))
+        .map_err(|error| error.to_string())?;
+    let app = ctx.router();
+    let response = app.oneshot(request).await.map_err(|error| error.to_string())?;
+    let status = response.status().as_u16();
+    let header_pairs: Vec<(String, String)> = response
+        .headers()
+        .iter()
+        .filter_map(|(name, value)| {
+            value
+                .to_str()
+                .ok()
+                .map(|value| (name.as_str().to_string(), value.to_string()))
+        })
+        .collect();
+    let bytes = axum::body::to_bytes(response.into_body(), MAX_DISPATCH_BODY)
         .await
-        .map_err(|e| format!("failed to bind {host}:{port}: {e}"))?;
-    let app = build_router(ctx.clone());
-    // Mirrors Node's generateConfig(): warm up the xeapi key + anonymous MUSIC_A
-    // token in the background so first user requests do not pay the bootstrap cost.
-    let warm_ctx = ctx.clone();
-    tokio::spawn(async move {
-        if let Err(error) = warm_ctx.xeapi.ensure_ready(&warm_ctx.direct_client).await {
-            warm_ctx.log_error("server", &format!("xeapi warmup failed: {error}"));
-        }
-    });
-    let log_ctx = ctx.clone();
-    let handle = tokio::spawn(async move {
-        if let Err(error) = axum::serve(listener, app).await {
-            log_ctx.log_error("server", &format!("HTTP server error: {error}"));
-        }
-    });
-    Ok(handle)
+        .map_err(|error| format!("failed to read response body: {error}"))?;
+    Ok(DispatchResponse {
+        status,
+        headers: header_pairs,
+        body: bytes.to_vec(),
+    })
+}
+
+/// 生成供 WebView 直接加载的媒体 URL（自定义协议，不占用本地端口）。
+pub fn media_url(route: &str, query: &str) -> String {
+    let route = route.trim_start_matches('/');
+    if cfg!(target_os = "windows") {
+        format!("http://splayer-media.localhost/{route}?{query}")
+    } else {
+        format!("splayer-media://localhost/{route}?{query}")
+    }
 }
 
 pub use netease::DEFAULT_AMLL_DB_SERVER;

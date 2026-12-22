@@ -1,8 +1,8 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use axum::Router;
 use reqwest::redirect::Policy;
 use reqwest::Client;
 use serde_json::Value;
@@ -13,10 +13,6 @@ use crate::xeapi::XeapiClient;
 
 pub struct ServerContext {
     pub host: Arc<dyn HostBridge>,
-    pub token: String,
-    pub dev: bool,
-    pub renderer_dir: Option<PathBuf>,
-    pub port: u16,
     pub direct_client: Client,
     proxy_override: Mutex<Option<String>>,
     proxy_clients: Mutex<HashMap<String, Client>>,
@@ -24,23 +20,14 @@ pub struct ServerContext {
     pub socket: Arc<SocketManager>,
     pub xeapi: XeapiClient,
     pub started_at: Instant,
+    router: OnceLock<Router>,
 }
 
 impl ServerContext {
-    pub fn new(
-        host: Arc<dyn HostBridge>,
-        token: String,
-        dev: bool,
-        renderer_dir: Option<PathBuf>,
-        port: u16,
-    ) -> Arc<Self> {
+    pub fn new(host: Arc<dyn HostBridge>) -> Arc<Self> {
         let direct_client = build_http_client(None).expect("failed to build http client");
         Arc::new(Self {
             host,
-            token,
-            dev,
-            renderer_dir,
-            port,
             direct_client,
             proxy_override: Mutex::new(None),
             proxy_clients: Mutex::new(HashMap::new()),
@@ -48,7 +35,15 @@ impl ServerContext {
             socket: Arc::new(SocketManager::new()),
             xeapi: XeapiClient::new(),
             started_at: Instant::now(),
+            router: OnceLock::new(),
         })
+    }
+
+    /// 懒加载并缓存完整 API 路由，避免每次进程内分发都重新构建。
+    pub fn router(self: &Arc<Self>) -> Router {
+        self.router
+            .get_or_init(|| crate::build_router(self.clone()))
+            .clone()
     }
 
     pub fn set_proxy(&self, url: String) {
@@ -58,7 +53,7 @@ impl ServerContext {
     }
 
     /// Resolve the outbound proxy for proxied requests.
-    /// Prefers the value pushed through `/__internal/proxy`, then the host store.
+    /// Prefers the value pushed through `set_proxy`, then the host store.
     pub fn resolve_proxy(&self) -> String {
         if let Ok(guard) = self.proxy_override.lock() {
             if let Some(value) = guard.as_ref() {

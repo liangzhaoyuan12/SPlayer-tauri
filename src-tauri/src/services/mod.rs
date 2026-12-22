@@ -3,7 +3,6 @@ pub mod local_db;
 pub mod media;
 pub mod mpv;
 pub mod shortcut;
-pub mod socket;
 pub mod taskbar;
 pub mod tray;
 pub mod updater;

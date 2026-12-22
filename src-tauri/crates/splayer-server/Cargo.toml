@@ -2,7 +2,7 @@
 name = "splayer-server"
 version = "0.1.0"
 edition = "2021"
-description = "SPlayer local HTTP/WebSocket API server (Rust, tokio + axum + ncm-api-rs)"
+description = "SPlayer in-process API service (Rust, axum + ncm-api-rs)"
 
 [lib]
 name = "splayer_server"
@@ -14,7 +14,7 @@ tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["io"] }
 tokio-tungstenite = "0.29"
 tower-http = { version = "0.6", features = ["fs"] }
-tower = "0.5"
+tower = { version = "0.5", features = ["util"] }
 ncm-api-rs = { version = "0.1.0", features = ["server"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "socks"] }
 serde = { version = "1", features = ["derive"] }
@@ -39,6 +39,3 @@ rand = "0.8"
 lofty = "0.22"
 walkdir = "2"
 anyhow = "1"
-
-[dev-dependencies]
-tower = { version = "0.5", features = ["util"] }

@@ -25,11 +25,7 @@ pub fn create_main_window(app: &AppHandle, state: &Arc<AppState>) -> Option<Webv
     let maximized = win_cfg.get("maximized").and_then(|v| v.as_bool()).unwrap_or(false);
     let zoom = win_cfg.get("zoomFactor").and_then(|v| v.as_f64());
     drop(store);
-    let url_str = format!("{}/", state.origin());
-    let url = tauri::Url::parse(&url_str).ok()?;
-    let origin = state.origin();
-    let nav_origin = origin.clone();
-    let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+    let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("SPlayer")
         .inner_size(width, height)
         .min_inner_size(800.0, 600.0)
@@ -37,7 +33,14 @@ pub fn create_main_window(app: &AppHandle, state: &Arc<AppState>) -> Option<Webv
         .visible(false)
         .resizable(true)
         .on_navigation(move |url| {
-            if url.as_str().starts_with(&nav_origin) || url.scheme() == "about" {
+            let host = url.host_str().unwrap_or_default();
+            if url.scheme() == "about"
+                || url.scheme() == "tauri"
+                || host == "tauri.localhost"
+                || (cfg!(debug_assertions)
+                    && (url.scheme() == "http" || url.scheme() == "https")
+                    && host == "localhost")
+            {
                 return true;
             }
             if url.scheme() == "http" || url.scheme() == "https" {
@@ -148,9 +151,11 @@ pub fn create_lyric_window(app: &AppHandle, state: &Arc<AppState>) -> Option<Web
     let x = cfg.get("x").and_then(|v| v.as_f64());
     let y = cfg.get("y").and_then(|v| v.as_f64());
     drop(store);
-    let url_str = format!("{}/?win=desktop-lyric#/desktop-lyric", state.origin());
-    let url = tauri::Url::parse(&url_str).ok()?;
-    let mut builder = WebviewWindowBuilder::new(app, "lyric", WebviewUrl::External(url))
+    let mut builder = WebviewWindowBuilder::new(
+        app,
+        "lyric",
+        WebviewUrl::App("index.html?win=desktop-lyric#/desktop-lyric".into()),
+    )
         .title("SPlayer - 桌面歌词")
         .inner_size(width, height)
         .min_inner_size(640.0, 140.0)

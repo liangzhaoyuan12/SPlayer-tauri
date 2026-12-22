@@ -10,6 +10,8 @@ const baseURL: string = "/api/netease";
 // 基础配置
 const server: AxiosInstance = axios.create({
   baseURL,
+  // 使用 fetch 适配器，便于 shim 统一接管为 Tauri IPC
+  adapter: "fetch",
   // 允许跨域
   withCredentials: true,
   // 超时时间

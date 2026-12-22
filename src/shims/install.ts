@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { buildMediaUrl, mediaUrlToApiPath } from "@/utils/mediaUrl";
 
 export {};
 
@@ -79,15 +80,130 @@ export const proxyUrl = (url: string): string => {
     url.startsWith("data:") ||
     url.startsWith("blob:") ||
     url.startsWith("/") ||
+    url.startsWith("splayer-media://") ||
+    url.startsWith("http://splayer-media.localhost") ||
     url.startsWith("http://localhost:") ||
     url.startsWith("http://127.0.0.1:")
   ) {
     return url;
   }
   if (/^https?:\/\//i.test(url)) {
-    return `/api/proxy?url=${encodeURIComponent(url)}`;
+    return buildMediaUrl("proxy", { url });
   }
   return url;
+};
+
+const bytesToBase64 = (bytes: Uint8Array): string => {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode.apply(
+      null,
+      bytes.subarray(i, Math.min(i + chunk, bytes.length)) as unknown as number[],
+    );
+  }
+  return btoa(binary);
+};
+
+const base64ToBytes = (base64: string): Uint8Array => {
+  if (!base64) return new Uint8Array(0);
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+};
+
+type ApiIpcResponse = { status: number; headers: [string, string][]; body: string };
+
+/** 将前端 fetch 的 URL 归一为进程内 API 路径；非 API 请求返回 null */
+const resolveApiPath = (rawUrl: string): string | null => {
+  const mediaPath = mediaUrlToApiPath(rawUrl);
+  if (mediaPath) return mediaPath;
+  if (rawUrl === "/api" || rawUrl.startsWith("/api/") || rawUrl.startsWith("/api?")) {
+    const hashIndex = rawUrl.indexOf("#");
+    return hashIndex >= 0 ? rawUrl.slice(0, hashIndex) : rawUrl;
+  }
+  try {
+    const parsed = new URL(rawUrl, window.location.href);
+    const sameHost =
+      parsed.host === window.location.host ||
+      parsed.protocol === "tauri:" ||
+      parsed.protocol === "asset:";
+    if (sameHost && (parsed.pathname === "/api" || parsed.pathname.startsWith("/api/"))) {
+      return `${parsed.pathname}${parsed.search}`;
+    }
+  } catch {
+    /* ignore */
+  }
+  return null;
+};
+
+/** 拦截原本指向本地 /api 的 fetch，通过 Tauri IPC 在进程内完成请求 */
+const installFetchBridge = () => {
+  const originalFetch = window.fetch.bind(window);
+  window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const rawUrl =
+      typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const apiPath = resolveApiPath(rawUrl);
+    if (!apiPath) return originalFetch(input, init);
+    if (init?.signal?.aborted) {
+      throw new DOMException("The operation was aborted.", "AbortError");
+    }
+    const requestInput =
+      typeof Request !== "undefined" && input instanceof Request ? input : null;
+    const method = (init?.method || (requestInput ? requestInput.method : "GET")).toUpperCase();
+    const headers = new Headers(requestInput ? requestInput.headers : undefined);
+    if (init?.headers) {
+      new Headers(init.headers).forEach((value, key) => headers.set(key, value));
+    }
+    let rawBody: BodyInit | null | undefined = init?.body;
+    if (rawBody === undefined && requestInput && method !== "GET" && method !== "HEAD") {
+      rawBody = await requestInput.clone().arrayBuffer();
+    }
+    let bodyBase64 = "";
+    if (method !== "GET" && method !== "HEAD" && rawBody !== undefined && rawBody !== null) {
+      if (typeof FormData !== "undefined" && rawBody instanceof FormData) {
+        headers.delete("content-type");
+      }
+      const temp = new Request("http://localhost/", {
+        method,
+        headers,
+        body: rawBody as BodyInit,
+      });
+      temp.headers.forEach((value, key) => headers.set(key, value));
+      bodyBase64 = bytesToBase64(new Uint8Array(await temp.arrayBuffer()));
+    }
+    const headerPairs: [string, string][] = [];
+    headers.forEach((value, key) => headerPairs.push([key, value]));
+    let result: ApiIpcResponse;
+    try {
+      result = await invoke<ApiIpcResponse>("api_request", {
+        method,
+        uri: apiPath,
+        headers: headerPairs,
+        body: bodyBase64,
+      });
+    } catch (error) {
+      if (init?.signal?.aborted) {
+        throw new DOMException("The operation was aborted.", "AbortError");
+      }
+      throw new TypeError(`Network Error: ${String(error)}`);
+    }
+    if (init?.signal?.aborted) {
+      throw new DOMException("The operation was aborted.", "AbortError");
+    }
+    const responseHeaders = new Headers();
+    for (const [key, value] of result.headers ?? []) {
+      responseHeaders.append(key, value);
+    }
+    const bytes = base64ToBytes(result.body ?? "");
+    const status = result.status || 200;
+    const hasBody = method !== "HEAD" && status !== 204 && status !== 304 && bytes.byteLength > 0;
+    return new Response(hasBody ? (bytes as unknown as BodyInit) : null, {
+      status,
+      headers: responseHeaders,
+    });
+  };
 };
 
 const install = () => {
@@ -96,6 +212,8 @@ const install = () => {
   if (!internals) return;
   if ((window as any).__splayerShimInstalled) return;
   (window as any).__splayerShimInstalled = true;
+
+  installFetchBridge();
 
   const listenersMap = new Map<
     string,

@@ -166,6 +166,7 @@ import type { SongType } from "@/types/main";
 import type { FormInst, FormRules } from "naive-ui";
 import type { ICommonTagsResult, IFormat } from "music-metadata";
 import { useMusicStore, useDataStore } from "@/stores";
+import { buildMediaUrl } from "@/utils/mediaUrl";
 import { textRule } from "@/utils/rules";
 import { copyData } from "@/utils/helper";
 import { matchSong, songLyric } from "@/api/song";
@@ -317,7 +318,7 @@ const changeCover = async () => {
   const newPath = await window.electron.ipcRenderer.invoke("choose-image");
   if (!newPath) return;
   coverPath.value = newPath;
-  coverData.value = `/api/local-file?path=${encodeURIComponent(newPath)}`;
+  coverData.value = buildMediaUrl("local-file", { path: newPath });
 };
 
 // 实时修改列表

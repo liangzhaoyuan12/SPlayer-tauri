@@ -18,6 +18,7 @@ const LASTFM_API_URL = "https://ws.audioscrobbler.com/2.0/";
 // Last.fm API 客户端
 const lastfmClient: AxiosInstance = axios.create({
   baseURL: LASTFM_API_URL,
+  adapter: "fetch",
   timeout: 15000,
 });
 

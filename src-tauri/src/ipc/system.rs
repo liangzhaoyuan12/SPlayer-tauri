@@ -197,18 +197,12 @@ pub async fn handle_send(app: &AppHandle, from: &str, channel: &str, args: &[Val
             let port = cfg.get("port").and_then(|v| v.as_u64()).unwrap_or(0);
             let proxy_rules = format!("{protocol}://{server}:{port}");
             state.store_set("proxy", json!(proxy_rules));
-            state
-                .socket
-                .post_internal("/__internal/proxy", json!({ "url": proxy_rules }))
-                .await;
+            state.server.set_proxy(proxy_rules.clone());
             logger::info("ipc", &format!("Set proxy: {proxy_rules}"));
         }
         "remove-proxy" => {
             state.store_set("proxy", json!(""));
-            state
-                .socket
-                .post_internal("/__internal/proxy", json!({ "url": "" }))
-                .await;
+            state.server.set_proxy(String::new());
             logger::info("ipc", "Remove proxy successfully");
         }
         "prevent-sleep" => {

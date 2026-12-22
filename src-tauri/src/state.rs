@@ -11,8 +11,8 @@ use crate::services::cache::CacheService;
 use crate::services::local_db::LocalMusicService;
 use crate::services::mpv::MpvService;
 use crate::services::shortcut::ShortcutService;
-use crate::services::socket::SocketClient;
 use crate::store::Store;
+use splayer_server::ServerContext;
 
 pub struct TrayState {
     pub play_name: String,
@@ -52,12 +52,10 @@ pub struct LyricState {
 pub struct AppState {
     pub paths: AppPaths,
     pub store: Mutex<Store>,
-    pub bridge_token: String,
-    pub server_port: u16,
+    pub server: Arc<ServerContext>,
     pub mpv: Arc<MpvService>,
     pub cache: Arc<CacheService>,
     pub local_music: Arc<LocalMusicService>,
-    pub socket: SocketClient,
     pub shortcut: Arc<ShortcutService>,
     pub downloads: Mutex<HashMap<String, Arc<native_tools::DownloadTask>>>,
     pub local_scan_events: Arc<Mutex<Option<Box<dyn Fn(String, Value) + Send + Sync>>>>,
@@ -92,8 +90,7 @@ impl AppState {
         app: &AppHandle,
         paths: AppPaths,
         store: Store,
-        bridge_token: String,
-        server_port: u16,
+        server: Arc<ServerContext>,
     ) -> Self {
         let mpv = MpvService::new(&paths.user_data_dir);
         mpv.set_app(app.clone());
@@ -115,12 +112,10 @@ impl AppState {
         Self {
             paths,
             store: Mutex::new(store),
-            bridge_token,
-            server_port,
+            server,
             mpv,
             cache: Arc::new(CacheService::new()),
             local_music,
-            socket: SocketClient::new(),
             shortcut: Arc::new(ShortcutService::new()),
             downloads: Mutex::new(HashMap::new()),
             local_scan_events: Arc::new(Mutex::new(None)),
@@ -167,13 +162,5 @@ impl AppState {
 
     pub fn store_set(&self, key: &str, value: Value) {
         self.store.lock().unwrap().set(key, value);
-    }
-
-    pub fn origin(&self) -> String {
-        if self.paths.dev {
-            "http://localhost:14558".into()
-        } else {
-            format!("http://localhost:{}", self.server_port)
-        }
     }
 }

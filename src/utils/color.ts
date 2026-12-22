@@ -12,6 +12,7 @@ import { useSettingStore, useStatusStore } from "@/stores";
 import { argbToRgb } from "./helper";
 import { chunk } from "lodash-es";
 import { sendTaskbarThemeColor } from "@/core/player/PlayerIpc";
+import { isMediaUrl } from "./mediaUrl";
 
 // 单调主题（纯色模式）
 export const MONOTONOUS_THEME = {
@@ -176,10 +177,22 @@ export const getCoverColor = async (coverUrl: string) => {
     coverUrl.startsWith("data:") ||
     coverUrl.startsWith("blob:") ||
     coverUrl.startsWith("/") ||
+    isMediaUrl(coverUrl) ||
     /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(coverUrl);
   let imageSrc = coverUrl;
   let objectUrl: string | null = null;
-  if (!isLocal) {
+  if (isMediaUrl(coverUrl)) {
+    // 自定义协议资源通过 IPC 读取为同源 blob，避免 canvas 跨域污染
+    try {
+      const resp = await fetch(coverUrl);
+      if (resp.ok) {
+        objectUrl = URL.createObjectURL(await resp.blob());
+        imageSrc = objectUrl;
+      }
+    } catch {
+      // 忽略，直接使用自定义协议地址
+    }
+  } else if (!isLocal) {
     try {
       const resp = await fetch(`/api/proxy?url=${encodeURIComponent(coverUrl)}`);
       if (resp.ok) {

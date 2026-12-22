@@ -12,9 +12,11 @@ pub fn create_taskbar_lyric_window(app: &AppHandle, state: &Arc<AppState>) -> Op
     }
     #[cfg(target_os = "windows")]
     {
-        let url_str = format!("{}/windows/taskbar-lyric/index.html", state.origin());
-        let url = tauri::Url::parse(&url_str).ok()?;
-        let builder = tauri::WebviewWindowBuilder::new(app, "taskbar-lyric", tauri::WebviewUrl::External(url))
+        let builder = tauri::WebviewWindowBuilder::new(
+            app,
+            "taskbar-lyric",
+            tauri::WebviewUrl::App("windows/taskbar-lyric/index.html".into()),
+        )
             .title("Taskbar Lyric")
             .inner_size(3000.0, 200.0)
             .min_inner_size(0.0, 0.0)
