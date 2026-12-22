@@ -15,6 +15,14 @@ const WIN10_LOADING_HTML = `
 `;
 
 const LOADING_HOST_SELECTOR = ".n-base-loading";
+// naive-ui 在处于加载态时会渲染该节点，非加载态则只渲染 placeholder（如下拉箭头、按钮内容）
+const LOADING_ACTIVE_SELECTOR = ":scope > .n-base-loading__transition-wrapper";
+const LOADING_ACTIVE_CLASS = "win10-loading-active";
+
+const syncLoadingState = (el: Element) => {
+  const active = el.querySelector(LOADING_ACTIVE_SELECTOR) !== null;
+  el.classList.toggle(LOADING_ACTIVE_CLASS, active);
+};
 
 const enhanceLoading = (el: Element) => {
   if (el.classList.contains("win10-loading-host")) return;
@@ -24,6 +32,13 @@ const enhanceLoading = (el: Element) => {
   wrapper.setAttribute("aria-hidden", "true");
   wrapper.innerHTML = WIN10_LOADING_HTML;
   el.appendChild(wrapper);
+
+  // 部分组件（如 Select / Cascader）的 NBaseLoading 会常驻 DOM，
+  // 仅通过 show 在加载图标与占位内容之间切换，因此需要同步显隐状态
+  syncLoadingState(el);
+  new MutationObserver(() => syncLoadingState(el)).observe(el, {
+    childList: true,
+  });
 };
 
 const scanLoadings = (root: ParentNode) => {

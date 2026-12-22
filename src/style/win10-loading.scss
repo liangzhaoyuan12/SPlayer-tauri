@@ -14,10 +14,15 @@
   --win10-ring: 1em;
   position: absolute;
   inset: 0;
-  display: flex;
+  /* 仅在 naive-ui 真正处于加载态时显示，避免常驻的 NBaseLoading（如 Select 后缀）一直转圈 */
+  display: none;
   align-items: center;
   justify-content: center;
   pointer-events: none;
+}
+
+.n-base-loading.win10-loading-host.win10-loading-active > .win10-loading {
+  display: flex;
 }
 
 /* 按钮内加载图标适当放大，圆环仍在按钮范围内，避免小图标显得偏在一侧 */
