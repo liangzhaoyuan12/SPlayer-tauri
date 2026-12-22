@@ -81,7 +81,6 @@ pub struct AppState {
     pub mac_last_lyric_index: Mutex<i32>,
     pub mac_timer: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     pub mac_timer_running: AtomicBool,
-    pub ws_auto_started: AtomicBool,
 }
 
 impl AppState {
@@ -144,7 +143,6 @@ impl AppState {
             mac_last_lyric_index: Mutex::new(-1),
             mac_timer: Mutex::new(None),
             mac_timer_running: AtomicBool::new(false),
-            ws_auto_started: AtomicBool::new(false),
         }
     }
 

@@ -47,7 +47,6 @@ pub fn build_defaults(user_data_dir: &Path, work_area: Option<(f64, f64)>) -> Va
         "amllDbServer": "https://amlldb.bikonoo.com/ncm-lyrics/%s.ttml",
         "cachePath": user_data_dir.join("DataCache").to_string_lossy(),
         "cacheLimit": 10,
-        "websocket": { "enabled": false, "port": 25885 },
         "downloadThreadCount": 8,
         "enableDownloadHttp2": true
     })

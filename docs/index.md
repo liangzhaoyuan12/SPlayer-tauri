@@ -29,7 +29,7 @@ features:
   - title: ⬇️ 下载功能
     details: 支持下载歌曲/批量下载，最高支持 Hi-Res，需具有相应会员账号
   - title: 🔄 多种部署方式
-    details: 支持 Docker、Vercel、服务器部署，也可本地部署，提供完整的 API 接口和 WebSocket 控制
+    details: 支持 Docker、Vercel、服务器部署，也可本地部署，提供完整的 API 接口
 ---
 
 ::: warning 项目已进入维护模式

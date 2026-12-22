@@ -29,7 +29,6 @@ pub async fn shutdown_services(app: &AppHandle) {
     }
     state.mpv.stop().await;
     state.mpv.terminate();
-    state.server.socket.stop(&state.server).await;
     logger::info("process", "All services stopped");
 }
 
@@ -139,35 +138,6 @@ pub fn run() {
 
             services::tray::init_tray(&handle);
             services::taskbar::restore_taskbar_lyric(&handle);
-
-            let auto_start = state
-                .store_get("websocket.enabled")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            if auto_start {
-                let state_ws = state.clone();
-                tauri::async_runtime::spawn(async move {
-                    let port = state_ws
-                        .store_get("websocket.port")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(25885) as u16;
-                    let res = state_ws
-                        .server
-                        .socket
-                        .start(state_ws.server.clone(), port, true)
-                        .await;
-                    let ok = res.is_ok();
-                    if !ok {
-                        state_ws.store_set("websocket.enabled", serde_json::json!(false));
-                        logger::warn("socket", "WebSocket 自动启动失败，已禁用");
-                    } else {
-                        state_ws.store_set(
-                            "websocket",
-                            serde_json::json!({"enabled": true, "port": port}),
-                        );
-                    }
-                });
-            }
 
             {
                 use tauri_plugin_deep_link::DeepLinkExt;

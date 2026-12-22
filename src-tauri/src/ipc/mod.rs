@@ -2,8 +2,6 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, EventTarget, Manager, WebviewWindow};
 
 use crate::logger;
-use crate::AppState;
-use std::sync::Arc;
 
 pub mod api;
 pub mod cache;
@@ -14,7 +12,6 @@ pub mod media;
 pub mod mpv;
 pub mod protocol;
 pub mod shortcut;
-pub mod socket;
 pub mod store;
 pub mod system;
 pub mod taskbar;
@@ -142,9 +139,6 @@ pub async fn handle_invoke(
         | "mpv-set-audio-device" | "mpv-get-current-audio-device" => {
             mpv::handle_invoke(app, channel, &args).await
         }
-        "socket-start" | "socket-stop" | "socket-status" | "socket-test-port" => {
-            socket::handle_invoke(app, channel, &args).await
-        }
         "is-shortcut-registered" | "register-all-shortcut" => {
             shortcut::handle_invoke(app, channel, &args).await
         }
@@ -174,32 +168,11 @@ pub async fn handle_send(app: &AppHandle, from: &str, channel: &str, args: Vec<V
         | "desktop-lyric:close" | "desktop-lyric:toggle-lock" => {
             lyric::handle_send(app, from, channel, &args).await;
         }
-        // 播放/歌词/进度广播（歌词窗口 + WebSocket + 托盘）
+        // 播放/歌词/进度广播（歌词窗口 + 托盘）
         "play-status-change" | "play-lyric-change" | "play-song-change" | "set-progress"
         | "play-mode-change" | "like-status-change" => {
-            let app_for_socket = app.clone();
-            let ch = channel.to_string();
-            let args_for_socket = args.clone();
-            let app2 = app.clone();
-            let ch2 = channel.to_string();
-            let args2 = args.clone();
-            lyric::handle_send(&app2, from, &ch2, &args2).await;
+            lyric::handle_send(app, from, channel, &args).await;
             taskbar::handle_broadcast(app, channel, &args);
-            // 转发 WebSocket 广播（异步）
-            tauri::async_runtime::spawn(async move {
-                let state = app_for_socket.state::<Arc<AppState>>();
-                if ch == "play-status-change"
-                    || ch == "play-lyric-change"
-                    || ch == "play-song-change"
-                    || ch == "set-progress"
-                {
-                    if let Some(message) =
-                        splayer_server::socket::build_broadcast_message(&ch, &args_for_socket)
-                    {
-                        state.server.socket.broadcast_text(&message.to_string());
-                    }
-                }
-            });
         }
         // 媒体集成
         "media-update-metadata" | "media-update-play-state" | "media-update-playback-rate"

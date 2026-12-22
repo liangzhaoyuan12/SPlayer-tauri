@@ -35,10 +35,7 @@ export default defineConfig({
       },
       {
         text: "API",
-        items: [
-          { text: "API 接口文档", link: "/api" },
-          { text: "WebSocket API", link: "/socket" },
-        ],
+        items: [{ text: "API 接口文档", link: "/api" }],
       },
       {
         text: "开发指南",

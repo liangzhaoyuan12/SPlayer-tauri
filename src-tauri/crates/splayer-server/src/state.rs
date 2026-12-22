@@ -8,7 +8,6 @@ use reqwest::Client;
 use serde_json::Value;
 
 use crate::host::HostBridge;
-use crate::socket::SocketManager;
 use crate::xeapi::XeapiClient;
 
 pub struct ServerContext {
@@ -17,7 +16,6 @@ pub struct ServerContext {
     proxy_override: Mutex<Option<String>>,
     proxy_clients: Mutex<HashMap<String, Client>>,
     pub qq_session: tokio::sync::Mutex<Option<crate::qqmusic::QqSession>>,
-    pub socket: Arc<SocketManager>,
     pub xeapi: XeapiClient,
     pub started_at: Instant,
     router: OnceLock<Router>,
@@ -32,7 +30,6 @@ impl ServerContext {
             proxy_override: Mutex::new(None),
             proxy_clients: Mutex::new(HashMap::new()),
             qq_session: tokio::sync::Mutex::new(None),
-            socket: Arc::new(SocketManager::new()),
             xeapi: XeapiClient::new(),
             started_at: Instant::now(),
             router: OnceLock::new(),

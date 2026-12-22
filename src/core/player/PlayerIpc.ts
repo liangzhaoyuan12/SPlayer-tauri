@@ -62,9 +62,9 @@ export const sendTaskbarMode = (mode: "normal" | "paused" | "error" | "indetermi
   sendIpc("set-bar-mode", mode);
 
 /**
- * 发送 Socket 实时进度
+ * 发送播放进度
  */
-export const sendSocketProgress: (currentTime: number, duration: number) => void = throttle(
+export const sendPlayProgress: (currentTime: number, duration: number) => void = throttle(
   (currentTime: number, duration: number) => sendIpc("set-progress", { currentTime, duration }),
   500,
 );

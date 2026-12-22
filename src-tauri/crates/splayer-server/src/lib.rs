@@ -11,7 +11,6 @@ pub mod qqmusic;
 pub mod qr;
 pub mod qrc;
 pub mod qrc_tdes;
-pub mod socket;
 pub mod state;
 pub mod unblock;
 pub mod xeapi;

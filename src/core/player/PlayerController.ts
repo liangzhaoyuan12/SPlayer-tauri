@@ -801,8 +801,8 @@ class PlayerController {
           offset,
         });
       }
-      // Socket 进度
-      playerIpc.sendSocketProgress(currentTime, duration);
+      // 播放进度
+      playerIpc.sendPlayProgress(currentTime, duration);
     }, 200);
     audioManager.addEventListener("timeupdate", this.onTimeUpdate);
     // 错误处理
