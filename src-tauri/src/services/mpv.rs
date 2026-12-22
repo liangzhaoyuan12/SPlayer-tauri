@@ -24,6 +24,7 @@ struct MpvInner {
     observe_map: HashMap<i64, String>,
     current_device: String,
     pending_volume: Option<f64>,
+    pending_rate: Option<f64>,
     pending_file: Option<PendingFileLoaded>,
     play_nonce: u64,
     process_nonce: Option<u64>,
@@ -52,6 +53,7 @@ impl MpvService {
                 observe_map: HashMap::new(),
                 current_device: "auto".into(),
                 pending_volume: None,
+                pending_rate: None,
                 pending_file: None,
                 play_nonce: 0,
                 process_nonce: None,
@@ -160,7 +162,8 @@ impl MpvService {
         if let Some(t) = title.as_ref().filter(|t| !t.is_empty()) {
             args.push(format!("--force-media-title={t}"));
         }
-        let mut cmd = Command::new("mpv");
+        let mpv_program = crate::host_tools::resolve_tool_program("mpv");
+        let mut cmd = Command::new(&mpv_program);
         cmd.args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -276,6 +279,11 @@ impl MpvService {
         let pending_vol = self.inner.lock().unwrap().pending_volume.take();
         if let Some(v) = pending_vol {
             self.send_command("set_property", vec![json!("volume"), json!(v)]);
+        }
+        // apply pending rate（热切换引擎或首次播放时可能早于 MPV 进程启动）
+        let pending_rate = self.inner.lock().unwrap().pending_rate.take();
+        if let Some(rate) = pending_rate {
+            self.send_command("set_property", vec![json!("speed"), json!(rate)]);
         }
         // reader thread
         {
@@ -479,6 +487,13 @@ impl MpvService {
         self.send_command("set_property", vec![json!("volume"), json!(volume)]);
     }
     pub fn set_rate(&self, rate: f64) {
+        self.inner.lock().unwrap().pending_rate = Some(rate);
+        let inner = self.inner.lock().unwrap();
+        if !inner.connected && inner.process.is_none() {
+            logger::info("process", &format!("记录待应用的 MPV 初始倍速: {rate}"));
+            return;
+        }
+        drop(inner);
         self.send_command("set_property", vec![json!("speed"), json!(rate)]);
     }
     pub fn terminate(&self) {
@@ -501,18 +516,15 @@ impl MpvService {
     }
 
     pub fn check_installed(&self) -> bool {
-        let cmd = if cfg!(target_os = "windows") { "where.exe" } else { "which" };
-        Command::new(cmd)
-            .arg("mpv")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
+        crate::host_tools::locate_tool("mpv").is_some()
     }
 
     pub fn get_audio_devices(&self) -> Vec<Value> {
-        let output = Command::new("mpv").arg("--audio-device=help").output();
+        if !self.check_installed() {
+            return vec![];
+        }
+        let mpv_program = crate::host_tools::resolve_tool_program("mpv");
+        let output = Command::new(&mpv_program).arg("--audio-device=help").output();
         let Ok(out) = output else { return vec![] };
         let text = String::from_utf8_lossy(&out.stdout);
         let mut devices = Vec::new();

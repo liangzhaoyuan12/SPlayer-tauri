@@ -6,6 +6,7 @@ use crate::AppState;
 use std::sync::Arc;
 
 pub mod cache;
+pub mod engine;
 pub mod file;
 pub mod lyric;
 pub mod media;
@@ -149,6 +150,7 @@ pub async fn handle_invoke(
         "taskbar:get-option" => taskbar::handle_get_option(app),
         "test-proxy" => system::handle_invoke(app, channel, &args).await,
         "get-all-fonts" => system::handle_invoke(app, channel, &args).await,
+        "check-audio-engines" => engine::handle_invoke(channel, &args).await,
         _ => Err(format!("No handler registered for '{channel}'")),
     }
 }

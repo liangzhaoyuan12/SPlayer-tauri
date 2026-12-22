@@ -1,4 +1,5 @@
 pub mod bridge;
+pub mod host_tools;
 pub mod ipc;
 pub mod logger;
 pub mod paths;

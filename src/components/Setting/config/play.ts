@@ -1,19 +1,85 @@
 import type { VNodeChild } from "vue";
 import { useSettingStore } from "@/stores";
 import { usePlayerController } from "@/core/player/PlayerController";
+import { useAudioManager } from "@/core/player/AudioManager";
 import { isElectron, checkIsolationSupport } from "@/utils/env";
+import { checkHostEngines, hasDesktopBridge, type HostToolStatus } from "@/utils/engineAvailability";
 import { renderOption } from "@/utils/helper";
 import { SettingConfig } from "@/types/settings";
 import { AI_AUDIO_LEVELS } from "@/utils/meta";
 import { openSongUnlockManager } from "@/utils/modal";
-import { NTooltip, SelectOption } from "naive-ui";
+import { NTag, NTooltip, SelectOption } from "naive-ui";
 import { uniqBy } from "lodash-es";
 
 import { computed, ref, h, watch } from "vue";
 
+type EngineOptionValue = "element" | "ffmpeg" | "mpv";
+
+interface EngineSelectOption extends SelectOption {
+  /** 可用状态文案（显示在下拉项右侧） */
+  statusText?: string;
+  /** 状态标签类型 */
+  statusType?: "default" | "primary" | "info" | "success" | "warning" | "error";
+  /** 不可用原因（禁用时的 Tooltip） */
+  unavailableReason?: string;
+  /** 宿主机工具路径与版本等详情（Tooltip 中展示） */
+  detail?: string;
+}
+
+interface EngineState {
+  available: boolean;
+  statusText: string;
+  statusType: "default" | "primary" | "info" | "success" | "warning" | "error";
+  reason: string;
+  hostText: string;
+}
+
 export const usePlaySettings = (): SettingConfig => {
   const settingStore = useSettingStore();
   const player = usePlayerController();
+
+  // 宿主机 ffmpeg / mpv 检测状态（通过后端终端命令查询）
+  const hostEngines = ref<{
+    checked: boolean;
+    loading: boolean;
+    ffmpeg: HostToolStatus;
+    mpv: HostToolStatus;
+  }>({
+    checked: false,
+    loading: false,
+    ffmpeg: { installed: false },
+    mpv: { installed: false },
+  });
+
+  const isDesktopBridge = hasDesktopBridge();
+
+  const shortVersion = (version?: string | null): string => {
+    if (!version) return "";
+    const trimmed = version.trim();
+    const match = trimmed.match(/^(ffmpeg version \S+|mpv v?\S+)/i);
+    if (match?.[1]) return match[1];
+    return trimmed.split(/[\s(]/).slice(0, 3).join(" ");
+  };
+
+  const toolDetail = (tool: HostToolStatus): string => {
+    if (!tool.installed) return "";
+    const parts: string[] = [];
+    if (tool.path) parts.push(tool.path);
+    const version = shortVersion(tool.version);
+    if (version) parts.push(version);
+    return parts.join(" · ");
+  };
+
+  const refreshHostEngines = async () => {
+    hostEngines.value.loading = true;
+    const res = await checkHostEngines();
+    hostEngines.value = {
+      checked: true,
+      loading: false,
+      ffmpeg: res.ffmpeg,
+      mpv: res.mpv,
+    };
+  };
 
   // 音频引擎数据
   const audioEngineData = {
@@ -42,7 +108,138 @@ export const usePlaySettings = (): SettingConfig => {
     return audioEngineData[settingStore.audioEngine as keyof typeof audioEngineData]?.tip;
   });
 
-  // 音频引擎选项渲染函数 (处理禁用状态的 Tooltip)
+  const ffmpegState = computed<EngineState>(() => {
+    const isolationOk = checkIsolationSupport();
+    const hostInstalled = hostEngines.value.ffmpeg.installed;
+    const detail = toolDetail(hostEngines.value.ffmpeg);
+
+    if (!isDesktopBridge) {
+      return isolationOk
+        ? {
+            available: true,
+            statusText: "可用",
+            statusType: "success",
+            reason: "",
+            hostText: "网页环境无法执行终端检测 ffmpeg",
+          }
+        : {
+            available: false,
+            statusText: "不可用",
+            statusType: "warning",
+            reason: "当前环境不支持 FFmpeg（需要跨源隔离与 SharedArrayBuffer）",
+            hostText: "网页环境无法执行终端检测 ffmpeg，且当前不支持跨源隔离",
+          };
+    }
+
+    if (hostEngines.value.loading || !hostEngines.value.checked) {
+      return {
+        available: false,
+        statusText: "检测中",
+        statusType: "info",
+        reason: "正在通过终端检测宿主机是否安装 ffmpeg…",
+        hostText: "正在检测宿主机 ffmpeg…",
+      };
+    }
+
+    if (!hostInstalled) {
+      return {
+        available: false,
+        statusText: "不可用",
+        statusType: "warning",
+        reason: "宿主机未检测到 ffmpeg，请先在终端安装 FFmpeg 并确保其在 PATH 中",
+        hostText: "未检测到 ffmpeg",
+      };
+    }
+
+    if (!isolationOk) {
+      return {
+        available: false,
+        statusText: "不可用",
+        statusType: "warning",
+        reason: "当前环境不支持 FFmpeg（需要跨源隔离与 SharedArrayBuffer）",
+        hostText: `检测到 ffmpeg${detail ? `（${detail}）` : ""}，但当前环境不支持跨源隔离`,
+      };
+    }
+
+    return {
+      available: true,
+      statusText: "可用",
+      statusType: "success",
+      reason: "",
+      hostText: `检测到 ffmpeg${detail ? `（${detail}）` : ""}`,
+    };
+  });
+
+  const mpvState = computed<EngineState>(() => {
+    const hostInstalled = hostEngines.value.mpv.installed;
+    const detail = toolDetail(hostEngines.value.mpv);
+
+    if (!isDesktopBridge) {
+      return {
+        available: false,
+        statusText: "不可用",
+        statusType: "warning",
+        reason: "当前环境不支持 MPV 引擎（仅桌面端可用）",
+        hostText: "网页环境无法执行终端检测 mpv",
+      };
+    }
+
+    if (hostEngines.value.loading || !hostEngines.value.checked) {
+      return {
+        available: false,
+        statusText: "检测中",
+        statusType: "info",
+        reason: "正在通过终端检测宿主机是否安装 mpv…",
+        hostText: "正在检测宿主机 mpv…",
+      };
+    }
+
+    if (!hostInstalled) {
+      return {
+        available: false,
+        statusText: "不可用",
+        statusType: "warning",
+        reason: "宿主机未检测到 mpv，请先在终端安装 MPV 并确保其在 PATH 中",
+        hostText: "未检测到 mpv",
+      };
+    }
+
+    return {
+      available: true,
+      statusText: "可用",
+      statusType: "success",
+      reason: "",
+      hostText: `检测到 mpv${detail ? `（${detail}）` : ""}`,
+    };
+  });
+
+  // 引擎选项（根据宿主机检测与运行环境动态生成可用状态）
+  const audioEngineOptions = computed<EngineSelectOption[]>(() => [
+    {
+      label: "Web Audio (默认)",
+      value: "element",
+      statusText: "可用",
+      statusType: "success",
+    },
+    {
+      label: "FFmpeg",
+      value: "ffmpeg",
+      disabled: !ffmpegState.value.available,
+      statusText: ffmpegState.value.statusText,
+      statusType: ffmpegState.value.statusType,
+      unavailableReason: ffmpegState.value.reason,
+    },
+    {
+      label: "MPV",
+      value: "mpv",
+      disabled: !mpvState.value.available,
+      statusText: mpvState.value.statusText,
+      statusType: mpvState.value.statusType,
+      unavailableReason: mpvState.value.reason,
+    },
+  ]);
+
+  // 音频引擎选项渲染函数 (处理可用状态标签与禁用状态的 Tooltip)
   const renderAudioEngineOption = ({
     node,
     option,
@@ -50,105 +247,140 @@ export const usePlaySettings = (): SettingConfig => {
     node: VNodeChild;
     option: SelectOption;
   }) => {
-    if (option.value === "ffmpeg" && option.disabled) {
-      return h(
-        NTooltip,
-        { placement: "left", keepAliveOnHover: false },
-        {
-          trigger: () => h("div", { style: "cursor: not-allowed;" }, [node]),
-          default: () => "当前环境不支持 FFmpeg",
-        },
-      );
-    }
-    if (option.value === "mpv" && option.disabled) {
-      return h(
-        NTooltip,
-        { placement: "left", keepAliveOnHover: false },
-        {
-          trigger: () => h("div", { style: "cursor: not-allowed;" }, [node]),
-          default: () => "当前环境不支持 MPV 引擎",
-        },
-      );
-    }
-    return node;
-  };
+    const extra = option as EngineSelectOption;
+    const content: VNodeChild = h(
+      "div",
+      {
+        style:
+          "display:flex;align-items:center;justify-content:space-between;gap:16px;width:100%;padding-right:4px;",
+      },
+      [
+        h("span", { style: "display:inline-flex;align-items:center;min-width:0;" }, [node]),
+        extra.statusText
+          ? h(
+              NTag,
+              {
+                size: "small",
+                round: true,
+                bordered: false,
+                type: extra.statusType ?? (option.disabled ? "warning" : "success"),
+              },
+              { default: () => extra.statusText },
+            )
+          : null,
+      ],
+    );
 
-  // 组合下拉选项
-  const audioEngineOptions = [
-    { label: "Web Audio (默认)", value: "element" },
-    {
-      label: "FFmpeg",
-      value: "ffmpeg",
-      disabled: !checkIsolationSupport(),
-    },
-    {
-      label: "MPV",
-      value: "mpv",
-      disabled: !isElectron,
-    },
-  ];
+    if (option.disabled) {
+      return h(
+        NTooltip,
+        { placement: "left", keepAliveOnHover: false },
+        {
+          trigger: () => h("div", { style: "cursor: not-allowed; width: 100%;" }, [content]),
+          default: () => extra.unavailableReason || "当前环境不支持该引擎",
+        },
+      );
+    }
+    return content;
+  };
 
   // 当前选中的引擎值
   const audioEngineSelectValue = computed<"element" | "ffmpeg" | "mpv">(() =>
     settingStore.playbackEngine === "mpv" ? "mpv" : settingStore.audioEngine,
   );
 
-  // 处理引擎切换
-  const handleAudioEngineSelect = async (value: "element" | "ffmpeg" | "mpv") => {
-    if (value === "ffmpeg" && !checkIsolationSupport()) {
-      window.$message.warning("当前环境不支持 FFmpeg 引擎，已回退至默认引擎");
+  // 宿主机检测结果摘要（显示在设置项描述中）
+  const hostCheckSummary = computed(() => {
+    if (!isDesktopBridge) return "宿主机检测：当前为网页环境，无法通过终端检测 ffmpeg / mpv";
+    if (hostEngines.value.loading || !hostEngines.value.checked) {
+      return "宿主机检测中…";
+    }
+    return `宿主机检测：${ffmpegState.value.hostText}；${mpvState.value.hostText}`;
+  });
+
+  const hostCheckSummaryStyle = computed(() => {
+    if (!isDesktopBridge) return "color: var(--n-warning-color);";
+    if (hostEngines.value.loading || !hostEngines.value.checked) {
+      return "color: var(--n-text-color-3);";
+    }
+    return hostEngines.value.ffmpeg.installed && hostEngines.value.mpv.installed
+      ? "color: var(--n-success-color);"
+      : "color: var(--n-warning-color);";
+  });
+
+  // 引擎设置项描述
+  const engineDescription = () =>
+    h("div", [
+      h("span", null, engineTip.value),
+      h("br"),
+      h("span", { style: hostCheckSummaryStyle.value }, hostCheckSummary.value),
+      h("br"),
+      h("span", { style: "color: var(--n-text-color-3);" }, "切换播放引擎即时生效，无需重启应用；正在播放时会保持当前进度。"),
+    ]);
+
+  let isSwitchingEngine = false;
+
+  // 处理引擎切换（热切换，无需重启）
+  const handleAudioEngineSelect = async (value: EngineOptionValue) => {
+    if (isSwitchingEngine) return;
+    if (value === audioEngineSelectValue.value) return;
+
+    if (value === "ffmpeg" && !ffmpegState.value.available) {
+      window.$message.warning(ffmpegState.value.reason || "当前环境不支持 FFmpeg 引擎");
+      void refreshHostEngines();
+      return;
+    }
+    if (value === "mpv" && !mpvState.value.available) {
+      window.$message.warning(mpvState.value.reason || "当前环境不支持 MPV 引擎");
+      void refreshHostEngines();
       return;
     }
 
-    const targetPlaybackEngine = value === "mpv" ? "mpv" : "web-audio";
-    // 如果是切回 web-audio，且 value 为 element/ffmpeg，则更新 audioEngine
-    const targetAudioEngine = value !== "mpv" ? value : settingStore.audioEngine;
+    const oldPlaybackEngine = settingStore.playbackEngine;
+    const oldAudioEngine = settingStore.audioEngine;
+    const targetPlaybackEngine: "web-audio" | "mpv" = value === "mpv" ? "mpv" : "web-audio";
+    const targetAudioEngine: "element" | "ffmpeg" =
+      value === "mpv" ? settingStore.audioEngine : value;
 
-    // 检查是否有变化
-    if (
-      targetPlaybackEngine === settingStore.playbackEngine &&
-      targetAudioEngine === settingStore.audioEngine
-    ) {
-      return;
-    }
+    const engineLabels: Record<EngineOptionValue, string> = {
+      element: "Web Audio",
+      ffmpeg: "FFmpeg",
+      mpv: "MPV",
+    };
 
-    // 如果切换到 MPV 引擎，先检查是否已安装
-    if (targetPlaybackEngine === "mpv") {
-      if (!isElectron) {
-        window.$message.warning("当前环境不支持 MPV 引擎，已回退至默认引擎");
-        return;
+    isSwitchingEngine = true;
+    try {
+      // 切换引擎类型时重置为目标引擎的默认设备，避免跨引擎设备 ID 不兼容
+      if (targetPlaybackEngine !== oldPlaybackEngine) {
+        settingStore.playDevice = targetPlaybackEngine === "mpv" ? "auto" : "default";
       }
-      try {
-        const result = await window.electron.ipcRenderer.invoke("mpv-check-installed");
-        if (!result.installed) {
-          window.$message.error("未检测到 MPV，请先安装 MPV 播放器", { duration: 3000 });
-          return;
-        }
-      } catch (e) {
-        console.error("Check MPV installed failed", e);
-        return;
-      }
-    }
+      settingStore.playbackEngine = targetPlaybackEngine;
+      settingStore.audioEngine = targetAudioEngine;
 
-    window.$dialog.warning({
-      title: "更换播放引擎",
-      content: "更换播放引擎需要重启应用以确保设置生效，是否立即重启？",
-      positiveText: "重启",
-      negativeText: "取消",
-      onPositiveClick: () => {
-        // 切换引擎类型时重置为目标引擎的默认设备，避免跨引擎设备 ID 不兼容
-        if (targetPlaybackEngine !== settingStore.playbackEngine) {
-          settingStore.playDevice = targetPlaybackEngine === "mpv" ? "auto" : "default";
-        }
-        settingStore.playbackEngine = targetPlaybackEngine;
-        settingStore.audioEngine = targetAudioEngine;
-        if (isElectron) {
-          window.electron.ipcRenderer.send("win-restart");
-        } else {
-          window.location.reload();
-        }
-      },
-    });
+      const actualType = await useAudioManager().switchEngine(
+        targetPlaybackEngine,
+        targetAudioEngine,
+      );
+      // 同步实际生效的引擎（环境不支持时可能已回退）
+      if (actualType === "mpv") {
+        settingStore.playbackEngine = "mpv";
+      } else if (actualType === "ffmpeg") {
+        settingStore.playbackEngine = "web-audio";
+        settingStore.audioEngine = "ffmpeg";
+      } else {
+        settingStore.playbackEngine = "web-audio";
+        settingStore.audioEngine = "element";
+      }
+      window.$message.success(`已切换播放引擎为 ${engineLabels[actualType]}，无需重启`);
+      if (isElectron) void getOutputDevices();
+    } catch (error) {
+      console.error("切换播放引擎失败:", error);
+      settingStore.playbackEngine = oldPlaybackEngine;
+      settingStore.audioEngine = oldAudioEngine;
+      window.$message.error(`切换播放引擎失败: ${error}`);
+    } finally {
+      isSwitchingEngine = false;
+    }
   };
 
   const outputDevices = ref<SelectOption[]>([]);
@@ -159,6 +391,10 @@ export const usePlaySettings = (): SettingConfig => {
 
     // MPV 引擎：从主进程查询 mpv 设备列表
     if (settingStore.playbackEngine === "mpv") {
+      if (hostEngines.value.checked && !hostEngines.value.mpv.installed) {
+        outputDevices.value = [];
+        return;
+      }
       try {
         const result = await window.electron.ipcRenderer.invoke("mpv-get-audio-devices");
         if (result.success && result.devices) {
@@ -259,7 +495,8 @@ export const usePlaySettings = (): SettingConfig => {
   );
 
   const onActivate = () => {
-    if (isElectron) getOutputDevices();
+    void refreshHostEngines();
+    if (isElectron) void getOutputDevices();
   };
 
   // 音质数据
@@ -525,16 +762,7 @@ export const usePlaySettings = (): SettingConfig => {
             label: "音频处理引擎",
             type: "select",
             tags: [{ text: "Beta", type: "warning" }],
-            description: () =>
-              h("div", [
-                h("span", null, engineTip.value),
-                h("br"),
-                h(NTooltip, null, {
-                  default: () => "重启应用以生效",
-                  trigger: () =>
-                    h("span", { style: "color: var(--n-warning-color);" }, "重启应用以生效"),
-                }),
-              ]),
+            description: engineDescription,
             options: audioEngineOptions,
             componentProps: {
               renderOption: renderAudioEngineOption,

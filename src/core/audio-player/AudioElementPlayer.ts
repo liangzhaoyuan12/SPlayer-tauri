@@ -37,7 +37,29 @@ export class AudioElementPlayer extends BaseAudioPlayer {
     super();
     this.audioElement = new Audio();
     this.audioElement.crossOrigin = "anonymous";
+    // 部分 WebView（如 Chromium 无头/新版内核）要求媒体元素挂载在文档中才能正常播放
+    if (typeof document !== "undefined" && document.body) {
+      this.audioElement.style.display = "none";
+      document.body.appendChild(this.audioElement);
+    }
     this.bindInternalEvents();
+  }
+
+  /**
+   * 销毁引擎，释放资源并从文档中移除音频元素
+   */
+  public override destroy(): void {
+    super.destroy();
+    try {
+      this.sourceNode?.disconnect();
+      this.sourceNode = null;
+      this.audioElement.pause();
+      this.audioElement.removeAttribute("src");
+      this.audioElement.load();
+      this.audioElement.remove();
+    } catch {
+      // ignore
+    }
   }
 
   /**

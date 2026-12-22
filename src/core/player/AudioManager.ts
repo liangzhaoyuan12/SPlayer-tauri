@@ -1,5 +1,7 @@
 import { useSettingStore } from "@/stores";
-import { checkIsolationSupport, isElectron } from "@/utils/env";
+import { checkHostEngines, hasDesktopBridge } from "@/utils/engineAvailability";
+import { checkIsolationSupport } from "@/utils/env";
+import { ref } from "vue";
 import { TypedEventTarget } from "@/utils/TypedEventTarget";
 import { AudioElementPlayer } from "../audio-player/AudioElementPlayer";
 import { AUDIO_EVENTS, type AudioEventMap } from "../audio-player/BaseAudioPlayer";
@@ -11,8 +13,12 @@ import type {
   PauseOptions,
   PlayOptions,
 } from "../audio-player/IPlaybackEngine";
-import { MpvPlayer, useMpvPlayer } from "../audio-player/MpvPlayer";
+import { MpvPlayer } from "../audio-player/MpvPlayer";
 import { getSharedAudioContext } from "../automix/SharedAudioContext";
+
+export type PlaybackEngineType = "web-audio" | "mpv";
+export type AudioEngineType = "element" | "ffmpeg";
+export type ActiveEngineType = AudioEngineType | "mpv";
 
 /**
  * 音频管理器
@@ -32,36 +38,190 @@ class AudioManager extends TypedEventTarget<AudioEventMap> implements IPlaybackE
 
   /** 主音量 (用于 Crossfade 初始化) */
   private _masterVolume: number = 1.0;
+  /** ReplayGain 增益 (用于切换引擎后恢复) */
+  private _replayGain: number = 1.0;
+  /** 当前播放源 (用于切换引擎后恢复当前歌曲) */
+  private _currentSource: string | null = null;
 
   /** 当前引擎类型：element | ffmpeg | mpv */
-  public readonly engineType: "element" | "ffmpeg" | "mpv";
+  private _engineType: ActiveEngineType;
+  /** 引擎切换队列，避免并发切换导致状态错乱 */
+  private switchQueue: Promise<void> = Promise.resolve();
+  /** 引擎版本号，用于让依赖引擎能力的 Vue 计算属性保持响应式 */
+  private engineVersion = ref(0);
+
+  /** 当前引擎类型 */
+  public get engineType(): ActiveEngineType {
+    void this.engineVersion.value;
+    return this._engineType;
+  }
 
   /** 引擎能力描述 */
-  public readonly capabilities: EngineCapabilities;
+  public get capabilities(): EngineCapabilities {
+    void this.engineVersion.value;
+    return this.engine.capabilities;
+  }
 
-  constructor(playbackEngine: "web-audio" | "mpv", audioEngine: "element" | "ffmpeg") {
+  constructor(playbackEngine: PlaybackEngineType, audioEngine: AudioEngineType) {
     super();
 
-    // 根据设置选择引擎
-    if (isElectron && playbackEngine === "mpv") {
-      const mpvPlayer = useMpvPlayer();
-      mpvPlayer.init();
-      this.engine = mpvPlayer;
-      this.engineType = "mpv";
-    } else if (audioEngine === "ffmpeg" && checkIsolationSupport()) {
-      this.engine = new FFmpegAudioPlayer();
-      this.engineType = "ffmpeg";
-    } else {
-      if (audioEngine === "ffmpeg" && !checkIsolationSupport()) {
-        console.warn("[AudioManager] 环境未隔离，从 FFmpeg 回退到 Web Audio");
-      }
+    this._engineType = this.resolveEngineType(playbackEngine, audioEngine);
+    this.engine = this.createEngine(this._engineType);
+    this.bindEngineEvents();
+    this.verifyHostAvailability();
+  }
 
-      this.engine = new AudioElementPlayer();
-      this.engineType = "element";
+  /** 根据设置解析实际可用的引擎类型 */
+  private resolveEngineType(
+    playbackEngine: PlaybackEngineType,
+    audioEngine: AudioEngineType,
+  ): ActiveEngineType {
+    if (playbackEngine === "mpv") {
+      if (hasDesktopBridge()) return "mpv";
+      console.warn("[AudioManager] 当前环境不支持 MPV 引擎，回退到 Web Audio");
+      return "element";
+    }
+    if (audioEngine === "ffmpeg") {
+      if (checkIsolationSupport()) return "ffmpeg";
+      console.warn("[AudioManager] 环境未隔离，从 FFmpeg 回退到 Web Audio");
+    }
+    return "element";
+  }
+
+  /** 创建指定类型的播放引擎实例（不负责初始化） */
+  private createEngine(type: ActiveEngineType): IPlaybackEngine {
+    switch (type) {
+      case "mpv":
+        return new MpvPlayer();
+      case "ffmpeg":
+        return new FFmpegAudioPlayer();
+      default:
+        return new AudioElementPlayer();
+    }
+  }
+
+  /** 启动时检测宿主机工具是否仍存在，若已卸载则自动回退到 Web Audio */
+  private async verifyHostAvailability() {
+    if (this._engineType === "element" || !hasDesktopBridge()) return;
+    const checkingType = this._engineType;
+    const result = await checkHostEngines();
+    // 检测期间用户可能已手动切换引擎
+    if (this._engineType !== checkingType) return;
+
+    const missing =
+      (checkingType === "mpv" && !result.mpv.installed) ||
+      (checkingType === "ffmpeg" && !result.ffmpeg.installed);
+    if (!missing) return;
+
+    const toolName = checkingType === "mpv" ? "MPV" : "FFmpeg";
+    console.warn(`[AudioManager] 宿主机未检测到 ${toolName}，回退到 Web Audio 引擎`);
+    const settingStore = useSettingStore();
+    settingStore.playbackEngine = "web-audio";
+    settingStore.audioEngine = "element";
+    await this.switchEngine("web-audio", "element");
+    window.$message?.warning(`宿主机未检测到 ${toolName}，已回退至 Web Audio 引擎`);
+  }
+
+  /**
+   * 热切换播放引擎（无需重启应用）
+   * 会保留当前播放源、进度、播放/暂停状态、音量、倍速、ReplayGain 与均衡器设置
+   * 多次连续切换会按调用顺序串行执行
+   * @returns 实际切换到的引擎类型
+   */
+  public switchEngine(
+    playbackEngine: PlaybackEngineType,
+    audioEngine: AudioEngineType,
+  ): Promise<ActiveEngineType> {
+    const task = this.switchQueue.then(() => this.performSwitchEngine(playbackEngine, audioEngine));
+    this.switchQueue = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    return task;
+  }
+
+  private async performSwitchEngine(
+    playbackEngine: PlaybackEngineType,
+    audioEngine: AudioEngineType,
+  ): Promise<ActiveEngineType> {
+    const targetType = this.resolveEngineType(playbackEngine, audioEngine);
+    if (targetType === this._engineType && this.engine) {
+      return this._engineType;
     }
 
-    this.capabilities = this.engine.capabilities;
+    const oldEngine = this.engine;
+    const oldSource = this._currentSource;
+    const wasPaused = oldEngine.paused;
+    const rawPosition = oldEngine.currentTime;
+    const position = Number.isFinite(rawPosition) ? Math.max(0, rawPosition) : 0;
+    const oldRate = oldEngine.getRate();
+    const oldFilterGains = oldEngine.getFilterGains?.() ?? [];
+
+    this.clearPendingSwitch();
+    if (this.cleanupListeners) {
+      this.cleanupListeners();
+      this.cleanupListeners = null;
+    }
+    try {
+      oldEngine.stop();
+    } catch (e) {
+      console.warn("[AudioManager] 停止旧引擎失败:", e);
+    }
+    try {
+      oldEngine.destroy();
+    } catch (e) {
+      console.warn("[AudioManager] 销毁旧引擎失败:", e);
+    }
+
+    // 创建并绑定新引擎
+    const newEngine = this.createEngine(targetType);
+    this.engine = newEngine;
+    this._engineType = targetType;
+    this.engineVersion.value++;
     this.bindEngineEvents();
+    newEngine.init();
+
+    // 恢复音量、倍速、ReplayGain 与均衡器
+    newEngine.setVolume(this._masterVolume);
+    if (newEngine.capabilities.supportsRate) {
+      newEngine.setRate(oldRate);
+    }
+    newEngine.setReplayGain?.(this._replayGain);
+    if (newEngine.capabilities.supportsEqualizer && oldFilterGains.length > 0) {
+      oldFilterGains.forEach((gain, index) => {
+        if (gain !== 0) newEngine.setFilterGain?.(index, gain);
+      });
+    }
+
+    // 恢复输出设备
+    const settingStore = useSettingStore();
+    if (
+      newEngine.capabilities.supportsSinkId &&
+      settingStore.playDevice &&
+      settingStore.playDevice !== "default"
+    ) {
+      try {
+        await newEngine.setSinkId(settingStore.playDevice);
+      } catch (e) {
+        console.warn("[AudioManager] 切换引擎后恢复输出设备失败:", e);
+      }
+    }
+
+    // 恢复当前歌曲
+    if (oldSource) {
+      try {
+        await newEngine.play(oldSource, {
+          autoPlay: !wasPaused,
+          seek: position > 0 ? position : undefined,
+        });
+      } catch (e) {
+        console.error("[AudioManager] 切换引擎后恢复播放失败:", e);
+        window.$message?.warning("播放引擎已切换，但当前歌曲恢复播放失败");
+      }
+    }
+
+    console.log(`[AudioManager] 已热切换播放引擎: ${this._engineType}`);
+    return this._engineType;
   }
 
   /**
@@ -72,6 +232,7 @@ class AudioManager extends TypedEventTarget<AudioEventMap> implements IPlaybackE
       this.cleanupListeners();
     }
 
+    const boundEngine = this.engine;
     const events = Object.values(AUDIO_EVENTS);
     const handlers: Map<string, EventListener> = new Map();
 
@@ -91,12 +252,12 @@ class AudioManager extends TypedEventTarget<AudioEventMap> implements IPlaybackE
         this.dispatch(eventType, detail);
       };
       handlers.set(eventType, handler);
-      this.engine.addEventListener(eventType, handler);
+      boundEngine.addEventListener(eventType, handler);
     });
 
     this.cleanupListeners = () => {
       handlers.forEach((handler, eventType) => {
-        this.engine.removeEventListener(eventType, handler);
+        boundEngine.removeEventListener(eventType, handler);
       });
     };
   }
@@ -117,6 +278,7 @@ class AudioManager extends TypedEventTarget<AudioEventMap> implements IPlaybackE
       this.cleanupListeners();
       this.cleanupListeners = null;
     }
+    this._currentSource = null;
     this.engine.destroy();
   }
 
@@ -124,6 +286,9 @@ class AudioManager extends TypedEventTarget<AudioEventMap> implements IPlaybackE
    * 加载并播放音频
    */
   public async play(url?: string, options?: PlayOptions): Promise<void> {
+    if (url) {
+      this._currentSource = url;
+    }
     await this.engine.play(url, options);
   }
 
@@ -250,6 +415,7 @@ class AudioManager extends TypedEventTarget<AudioEventMap> implements IPlaybackE
       }
 
       this.engine = newEngine;
+      this._currentSource = url;
       this.pendingEngine = null; // Cleared from pending, now active
       this.isCrossfading = false;
       this.bindEngineEvents();
@@ -298,6 +464,7 @@ class AudioManager extends TypedEventTarget<AudioEventMap> implements IPlaybackE
    */
   public stop(): void {
     this.clearPendingSwitch();
+    this._currentSource = null;
     this.engine.stop();
   }
 
@@ -332,6 +499,7 @@ class AudioManager extends TypedEventTarget<AudioEventMap> implements IPlaybackE
    * @param gain 线性增益值
    */
   public setReplayGain(gain: number): void {
+    this._replayGain = gain;
     this.engine.setReplayGain?.(gain);
   }
 
