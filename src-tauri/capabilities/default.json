@@ -15,6 +15,11 @@
     "dialog:default",
     "opener:default",
     "global-shortcut:default",
-    "deep-link:default"
+    "deep-link:default",
+    "allow-ipc-invoke",
+    "allow-ipc-send",
+    "allow-win-set-title",
+    "allow-start-dragging",
+    "allow-open-external"
   ]
 }

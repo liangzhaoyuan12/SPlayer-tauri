@@ -1,5 +1,5 @@
 import { build } from "esbuild";
-import { cp, mkdir, access, chmod, rm } from "node:fs/promises";
+import { cp, mkdir, access, chmod, rm, writeFile } from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
 import { join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -70,12 +70,16 @@ const deployResources = async () => {
   await mkdir(targetServer, { recursive: true });
   await copyPath(join(serverDir, "dist"), join(targetServer, "dist"));
   await copyPath(join(serverDir, "package.json"), join(targetServer, "package.json"));
-  // 在隔离目录安装生产依赖，形成自包含 node_modules（含 .pnpm 相对符号链接）
+  // 在隔离目录安装生产依赖，形成自包含 node_modules。
+  // 必须使用 hoisted linker：pnpm 默认 isolated 布局会生成大量「指向目录的符号链接」，
+  // 而 Tauri 构建时复制资源（tauri-build copy_resources）会跳过这类符号链接，
+  // 导致 target/release/server/node_modules 缺失顶层依赖（如 @fastify/cookie），sidecar 启动失败。
   const depsTemp = join(resourcesDir, ".sidecar-deps");
   await removeDir(depsTemp);
   await mkdir(depsTemp, { recursive: true });
   await cp(join(serverDir, "package.json"), join(depsTemp, "package.json"));
-  sh(isWin ? "pnpm.cmd" : "pnpm", ["install", "--prod", "--ignore-workspace"], { cwd: depsTemp });
+  await writeFile(join(depsTemp, "pnpm-workspace.yaml"), "nodeLinker: hoisted\n");
+  sh(isWin ? "pnpm.cmd" : "pnpm", ["install", "--prod"], { cwd: depsTemp });
   await copyPath(join(depsTemp, "node_modules"), join(targetServer, "node_modules"));
   await removeDir(depsTemp);
   // 复制前端产物供侧车静态托管
