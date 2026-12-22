@@ -160,7 +160,7 @@
 - `version.name`: 软件名称
 - `environment.platform`: 操作系统平台 (win32/darwin/linux)
 - `environment.arch`: 系统架构 (x64/arm64)
-- `environment.nodeVersion`: Node.js 版本
+- `environment.nodeVersion`: 兼容字段（Rust 进程内服务已无 Node.js 运行时，留空）
 - `environment.electronVersion`: Electron 版本
 - `environment.chromeVersion`: Chrome 版本
 - `environment.v8Version`: V8 引擎版本

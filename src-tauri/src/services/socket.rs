@@ -2,6 +2,7 @@
 pub struct SocketClient {
     pub base_url: Mutex<String>,
     pub token: Mutex<String>,
+    client: reqwest::Client,
 }
 
 use std::sync::Mutex;
@@ -11,6 +12,9 @@ impl SocketClient {
         Self {
             base_url: Mutex::new(String::new()),
             token: Mutex::new(String::new()),
+            client: reqwest::Client::builder()
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new()),
         }
     }
 
@@ -22,8 +26,7 @@ impl SocketClient {
     pub async fn post_internal(&self, path: &str, body: serde_json::Value) -> serde_json::Value {
         let url = format!("{}{}", self.base_url.lock().unwrap(), path);
         let token = self.token.lock().unwrap().clone();
-        let client = reqwest::Client::new();
-        let mut req = client.post(&url).json(&body);
+        let mut req = self.client.post(&url).json(&body);
         if !token.is_empty() {
             req = req.header("X-SPlayer-Token", token);
         }
@@ -59,8 +62,7 @@ impl SocketClient {
     pub async fn post_internal_raw(&self, path: &str, body: serde_json::Value) -> Result<serde_json::Value, String> {
         let url = format!("{}{}", self.base_url.lock().unwrap(), path);
         let token = self.token.lock().unwrap().clone();
-        let client = reqwest::Client::new();
-        let mut req = client.post(&url).json(&body);
+        let mut req = self.client.post(&url).json(&body);
         if !token.is_empty() {
             req = req.header("X-SPlayer-Token", token);
         }

@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -53,10 +52,8 @@ pub struct LyricState {
 pub struct AppState {
     pub paths: AppPaths,
     pub store: Mutex<Store>,
-    pub bridge_url: Mutex<String>,
     pub bridge_token: String,
     pub sidecar_port: u16,
-    pub sidecar_child: Mutex<Option<Child>>,
     pub mpv: Arc<MpvService>,
     pub cache: Arc<CacheService>,
     pub local_music: Arc<LocalMusicService>,
@@ -118,10 +115,8 @@ impl AppState {
         Self {
             paths,
             store: Mutex::new(store),
-            bridge_url: Mutex::new(String::new()),
             bridge_token,
             sidecar_port,
-            sidecar_child: Mutex::new(None),
             mpv,
             cache: Arc::new(CacheService::new()),
             local_music,

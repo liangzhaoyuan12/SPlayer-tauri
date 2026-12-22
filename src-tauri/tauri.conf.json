@@ -28,9 +28,7 @@
     "resources": {
       "resources/web": "web",
       "resources/tray": "tray",
-      "resources/thumbar": "thumbar",
-      "resources/server": "server",
-      "resources/node": "node"
+      "resources/thumbar": "thumbar"
     },
     "category": "Music",
     "shortDescription": "A minimalist music player",

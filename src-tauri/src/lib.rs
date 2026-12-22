@@ -3,7 +3,6 @@ pub mod ipc;
 pub mod logger;
 pub mod paths;
 pub mod services;
-pub mod sidecar;
 pub mod state;
 pub mod store;
 pub mod windows;
@@ -30,7 +29,6 @@ pub async fn shutdown_services(app: &AppHandle) {
     state.mpv.stop().await;
     state.mpv.terminate();
     let _ = state.socket.stop_socket().await;
-    sidecar::stop_sidecar(&state);
     logger::info("process", "All services stopped");
 }
 
@@ -111,21 +109,38 @@ pub fn run() {
                 logger::warn("system", &format!("Media integration init failed: {e}"));
             }
 
-            let bridge_url = bridge::start_bridge_server(handle.clone(), bridge_token.clone());
-            *state.bridge_url.lock().unwrap() = bridge_url.clone();
-            state
-                .socket
-                .configure(&format!("http://127.0.0.1:{}", paths::sidecar_port()), &bridge_token);
-
-            let state_for_sidecar = state.clone();
-            match sidecar::spawn_sidecar_and_wait(&state_for_sidecar) {
-                Ok(()) => {
-                    logger::info("server", &format!("Bridge: {bridge_url}"));
+            let server_port = paths::sidecar_port();
+            let renderer_dir = if paths.dev {
+                None
+            } else {
+                Some(paths.resources_dir.join("web"))
+            };
+            let host = std::sync::Arc::new(bridge::TauriHost::new(handle.clone()));
+            let server_ctx = splayer_server::ServerContext::new(
+                host,
+                bridge_token.clone(),
+                paths.dev,
+                renderer_dir,
+                server_port,
+            );
+            match tauri::async_runtime::block_on(splayer_server::bind_and_spawn(
+                server_ctx,
+                "127.0.0.1",
+                server_port,
+            )) {
+                Ok(_) => {
+                    logger::info(
+                        "server",
+                        &format!("Rust API server listening on http://127.0.0.1:{server_port}"),
+                    );
                 }
                 Err(e) => {
-                    logger::error("server", &format!("Failed to start sidecar: {e}"));
+                    logger::error("server", &format!("Failed to start API server: {e}"));
                 }
             }
+            state
+                .socket
+                .configure(&format!("http://127.0.0.1:{server_port}"), &bridge_token);
 
             let _main = windows::create_main_window(&handle, &state);
 

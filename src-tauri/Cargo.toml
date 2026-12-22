@@ -44,6 +44,7 @@ image = "0.25.9"
 open = "5"
 native-tools = { package = "tools", path = "crates/native-tools" }
 native-emi = { package = "external-media-integration", path = "crates/native-emi" }
+splayer-server = { path = "crates/splayer-server" }
 
 [target.'cfg(windows)'.dependencies]
 native-taskbar-lyric = { package = "taskbar-lyric", path = "crates/native-taskbar-lyric" }
