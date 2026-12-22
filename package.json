@@ -15,7 +15,7 @@
   "scripts": {
     "dev:web": "vite --port 14558 --strictPort",
     "build:web": "vue-tsc --noEmit -p tsconfig.web.json && vite build --emptyOutDir=false",
-    "build:sidecar": "tsx scripts/build-sidecar.ts",
+    "prepare:web": "tsx scripts/prepare-web.ts",
     "dev": "tauri dev",
     "build": "tauri build",
     "tauri": "tauri",

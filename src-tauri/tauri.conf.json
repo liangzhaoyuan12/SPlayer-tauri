@@ -4,9 +4,9 @@
   "version": "3.1.1",
   "identifier": "com.imsyy.splayer",
   "build": {
-    "beforeDevCommand": "pnpm build:sidecar -- --bundle-only && pnpm dev:web",
+    "beforeDevCommand": "pnpm prepare:web -- --bundle-only && pnpm dev:web",
     "devUrl": "http://localhost:14558",
-    "beforeBuildCommand": "pnpm build:web && pnpm build:sidecar",
+    "beforeBuildCommand": "pnpm build:web && pnpm prepare:web",
     "frontendDist": "../dist"
   },
   "app": {

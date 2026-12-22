@@ -101,7 +101,7 @@ pub fn run() {
                 paths.clone(),
                 store,
                 bridge_token.clone(),
-                paths::sidecar_port(),
+                paths::server_port(),
             ));
             app.manage(state.clone());
 
@@ -109,7 +109,7 @@ pub fn run() {
                 logger::warn("system", &format!("Media integration init failed: {e}"));
             }
 
-            let server_port = paths::sidecar_port();
+            let server_port = paths::server_port();
             let renderer_dir = if paths.dev {
                 None
             } else {

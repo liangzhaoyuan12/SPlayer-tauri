@@ -35,7 +35,7 @@ pub async fn handle_invoke(app: &AppHandle, channel: &str, args: &[Value]) -> Re
             Ok(result)
         }
         "socket-status" => {
-            let url = format!("http://127.0.0.1:{}/__internal/socket/status", state.sidecar_port);
+            let url = format!("http://127.0.0.1:{}/__internal/socket/status", state.server_port);
             let client = reqwest::Client::new();
             let mut req = client.get(&url);
             if !state.bridge_token.is_empty() {

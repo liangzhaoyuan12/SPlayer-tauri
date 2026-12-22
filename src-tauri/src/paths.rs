@@ -177,6 +177,6 @@ pub fn normalize_lexical(path: &std::path::Path) -> std::path::PathBuf {
     out
 }
 
-pub const fn sidecar_port() -> u16 {
+pub const fn server_port() -> u16 {
     25884
 }

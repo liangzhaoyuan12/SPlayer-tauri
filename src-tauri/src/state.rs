@@ -53,7 +53,7 @@ pub struct AppState {
     pub paths: AppPaths,
     pub store: Mutex<Store>,
     pub bridge_token: String,
-    pub sidecar_port: u16,
+    pub server_port: u16,
     pub mpv: Arc<MpvService>,
     pub cache: Arc<CacheService>,
     pub local_music: Arc<LocalMusicService>,
@@ -93,7 +93,7 @@ impl AppState {
         paths: AppPaths,
         store: Store,
         bridge_token: String,
-        sidecar_port: u16,
+        server_port: u16,
     ) -> Self {
         let mpv = MpvService::new(&paths.user_data_dir);
         mpv.set_app(app.clone());
@@ -116,7 +116,7 @@ impl AppState {
             paths,
             store: Mutex::new(store),
             bridge_token,
-            sidecar_port,
+            server_port,
             mpv,
             cache: Arc::new(CacheService::new()),
             local_music,
@@ -173,7 +173,7 @@ impl AppState {
         if self.paths.dev {
             "http://localhost:14558".into()
         } else {
-            format!("http://localhost:{}", self.sidecar_port)
+            format!("http://localhost:{}", self.server_port)
         }
     }
 }
