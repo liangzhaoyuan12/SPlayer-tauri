@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capability for SPlayer windows including remote localhost origins",
-  "windows": ["main", "load", "lyric", "taskbar-lyric", "login"],
+  "windows": ["main", "lyric", "taskbar-lyric", "login"],
   "remote": {
     "urls": ["http://localhost:14558/*", "http://localhost:25884/*"]
   },

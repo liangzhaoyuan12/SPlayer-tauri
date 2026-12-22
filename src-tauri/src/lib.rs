@@ -127,7 +127,6 @@ pub fn run() {
                 }
             }
 
-            let _load = windows::create_load_window(&handle, &state);
             let _main = windows::create_main_window(&handle, &state);
 
             services::tray::init_tray(&handle);

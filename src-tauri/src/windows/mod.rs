@@ -13,34 +13,6 @@ use crate::AppState;
 
 pub mod taskbar_lyric;
 
-pub fn create_load_window(app: &AppHandle, state: &Arc<AppState>) -> Option<WebviewWindow> {
-    let url_str = format!("{}/web/loading/index.html", state.origin());
-    let url = tauri::Url::parse(&url_str).ok()?;
-    let builder = WebviewWindowBuilder::new(app, "load", WebviewUrl::External(url))
-        .title("SPlayer")
-        .inner_size(800.0, 560.0)
-        .max_inner_size(800.0, 560.0)
-        .resizable(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .decorations(false)
-        .minimizable(false)
-        .maximizable(false)
-        .visible(false);
-    let builder = builder.on_page_load(|window, payload| {
-        if payload.event() == PageLoadEvent::Finished {
-            let _ = window.show();
-        }
-    });
-    match builder.build() {
-        Ok(win) => Some(win),
-        Err(e) => {
-            logger::error("windows", &format!("Failed to create load window: {e}"));
-            None
-        }
-    }
-}
-
 pub fn create_main_window(app: &AppHandle, state: &Arc<AppState>) -> Option<WebviewWindow> {
     let store = state.store.lock().unwrap();
     let win_cfg = store.get("window").unwrap_or_else(|| json!({}));
@@ -50,6 +22,8 @@ pub fn create_main_window(app: &AppHandle, state: &Arc<AppState>) -> Option<Webv
         .get("useBorderless")
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
+    let maximized = win_cfg.get("maximized").and_then(|v| v.as_bool()).unwrap_or(false);
+    let zoom = win_cfg.get("zoomFactor").and_then(|v| v.as_f64());
     drop(store);
     let url_str = format!("{}/", state.origin());
     let url = tauri::Url::parse(&url_str).ok()?;
@@ -76,9 +50,20 @@ pub fn create_main_window(app: &AppHandle, state: &Arc<AppState>) -> Option<Webv
                 let _ = open::that_detached(url.as_str());
             }
             tauri::webview::NewWindowResponse::Deny
+        })
+        .on_page_load(|window, payload| {
+            if payload.event() == PageLoadEvent::Finished {
+                let _ = window.show();
+            }
         });
     match builder.build() {
         Ok(win) => {
+            if maximized {
+                let _ = win.maximize();
+            }
+            if let Some(z) = zoom {
+                let _ = win.set_zoom(z);
+            }
             let app_for_event = app.clone();
             win.on_window_event(move |event| {
                 let app = app_for_event.clone();
@@ -293,19 +278,7 @@ pub fn show_main_window(app: &AppHandle) {
 }
 
 pub fn handle_win_loaded(app: &AppHandle, state: &Arc<AppState>) {
-    if let Some(load_win) = app.get_webview_window("load") {
-        let _ = load_win.destroy();
-    }
     let Some(main_win) = app.get_webview_window("main") else { return };
-    let store_cfg = state.store.lock().unwrap().get("window").unwrap_or_else(|| json!({}));
-    let maximized = store_cfg.get("maximized").and_then(|v| v.as_bool()).unwrap_or(false);
-    let zoom = store_cfg.get("zoomFactor").and_then(|v| v.as_f64());
-    if maximized {
-        let _ = main_win.maximize();
-    }
-    if let Some(z) = zoom {
-        let _ = main_win.set_zoom(z);
-    }
     let _ = main_win.show();
     let _ = main_win.set_focus();
     emit_to(app, "main", "lyricsScroll", vec![]);

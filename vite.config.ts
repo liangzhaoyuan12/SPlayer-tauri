@@ -109,7 +109,6 @@ export default defineConfig({
     rollupOptions: {
       input: {
         index: resolve(__dirname, "index.html"),
-        loading: resolve(__dirname, "web/loading/index.html"),
         "taskbar-lyric": resolve(__dirname, "windows/taskbar-lyric/index.html"),
       },
       output: {
