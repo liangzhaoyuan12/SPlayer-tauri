@@ -1,4 +1,6 @@
 pub mod control;
+pub mod ffmpeg_stream;
+pub mod host_tools;
 pub mod host;
 pub mod http_util;
 pub mod internal;
@@ -80,6 +82,7 @@ pub fn build_router(ctx: Arc<ServerContext>) -> Router {
     let stateful = Router::new()
         .route("/api", get(api_info))
         .merge(control::routes())
+        .merge(ffmpeg_stream::routes())
         .merge(qqmusic::routes())
         .merge(unblock::routes())
         .merge(local::routes())

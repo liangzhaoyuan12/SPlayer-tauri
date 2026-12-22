@@ -2,34 +2,25 @@ import type { VNodeChild } from "vue";
 import { useSettingStore } from "@/stores";
 import { usePlayerController } from "@/core/player/PlayerController";
 import { useAudioManager } from "@/core/player/AudioManager";
-import { isElectron, checkIsolationSupport } from "@/utils/env";
-import { checkHostEngines, hasDesktopBridge, type HostToolStatus } from "@/utils/engineAvailability";
+import { isElectron } from "@/utils/env";
+import {
+  checkHostEngines,
+  hasDesktopBridge,
+  type HostToolStatus,
+} from "@/utils/engineAvailability";
 import { renderOption } from "@/utils/helper";
 import { SettingConfig } from "@/types/settings";
 import { AI_AUDIO_LEVELS } from "@/utils/meta";
 import { openSongUnlockManager } from "@/utils/modal";
-import { NTag, NTooltip, SelectOption } from "naive-ui";
+import { NTooltip, SelectOption } from "naive-ui";
 import { uniqBy } from "lodash-es";
 
 import { computed, ref, h, watch } from "vue";
 
 type EngineOptionValue = "element" | "ffmpeg" | "mpv";
 
-interface EngineSelectOption extends SelectOption {
-  /** 可用状态文案（显示在下拉项右侧） */
-  statusText?: string;
-  /** 状态标签类型 */
-  statusType?: "default" | "primary" | "info" | "success" | "warning" | "error";
-  /** 不可用原因（禁用时的 Tooltip） */
-  unavailableReason?: string;
-  /** 宿主机工具路径与版本等详情（Tooltip 中展示） */
-  detail?: string;
-}
-
 interface EngineState {
   available: boolean;
-  statusText: string;
-  statusType: "default" | "primary" | "info" | "success" | "warning" | "error";
   reason: string;
   hostText: string;
 }
@@ -91,7 +82,7 @@ export const usePlaySettings = (): SettingConfig => {
     ffmpeg: {
       label: "FFmpeg",
       value: "ffmpeg",
-      tip: "FFmpeg 播放引擎，支持更多音频格式，但不支持部分功能，如倍速播放",
+      tip: "调用系统 FFmpeg 的播放引擎，支持更多音频格式与倍速播放，同时保留均衡器、频谱等功能",
     },
     mpv: {
       label: "MPV",
@@ -109,33 +100,20 @@ export const usePlaySettings = (): SettingConfig => {
   });
 
   const ffmpegState = computed<EngineState>(() => {
-    const isolationOk = checkIsolationSupport();
     const hostInstalled = hostEngines.value.ffmpeg.installed;
     const detail = toolDetail(hostEngines.value.ffmpeg);
 
     if (!isDesktopBridge) {
-      return isolationOk
-        ? {
-            available: true,
-            statusText: "可用",
-            statusType: "success",
-            reason: "",
-            hostText: "网页环境无法执行终端检测 ffmpeg",
-          }
-        : {
-            available: false,
-            statusText: "不可用",
-            statusType: "warning",
-            reason: "当前环境不支持 FFmpeg（需要跨源隔离与 SharedArrayBuffer）",
-            hostText: "网页环境无法执行终端检测 ffmpeg，且当前不支持跨源隔离",
-          };
+      return {
+        available: false,
+        reason: "当前环境不支持 FFmpeg 引擎（仅桌面端可用）",
+        hostText: "ffmpeg 不可用（网页环境无法调用系统 ffmpeg）",
+      };
     }
 
     if (hostEngines.value.loading || !hostEngines.value.checked) {
       return {
         available: false,
-        statusText: "检测中",
-        statusType: "info",
         reason: "正在通过终端检测宿主机是否安装 ffmpeg…",
         hostText: "正在检测宿主机 ffmpeg…",
       };
@@ -144,29 +122,15 @@ export const usePlaySettings = (): SettingConfig => {
     if (!hostInstalled) {
       return {
         available: false,
-        statusText: "不可用",
-        statusType: "warning",
         reason: "宿主机未检测到 ffmpeg，请先在终端安装 FFmpeg 并确保其在 PATH 中",
-        hostText: "未检测到 ffmpeg",
-      };
-    }
-
-    if (!isolationOk) {
-      return {
-        available: false,
-        statusText: "不可用",
-        statusType: "warning",
-        reason: "当前环境不支持 FFmpeg（需要跨源隔离与 SharedArrayBuffer）",
-        hostText: `检测到 ffmpeg${detail ? `（${detail}）` : ""}，但当前环境不支持跨源隔离`,
+        hostText: "ffmpeg 不可用（未检测到命令）",
       };
     }
 
     return {
       available: true,
-      statusText: "可用",
-      statusType: "success",
       reason: "",
-      hostText: `检测到 ffmpeg${detail ? `（${detail}）` : ""}`,
+      hostText: `ffmpeg 可用${detail ? `（${detail}）` : ""}`,
     };
   });
 
@@ -177,18 +141,14 @@ export const usePlaySettings = (): SettingConfig => {
     if (!isDesktopBridge) {
       return {
         available: false,
-        statusText: "不可用",
-        statusType: "warning",
         reason: "当前环境不支持 MPV 引擎（仅桌面端可用）",
-        hostText: "网页环境无法执行终端检测 mpv",
+        hostText: "mpv 不可用（网页环境无法调用系统 mpv）",
       };
     }
 
     if (hostEngines.value.loading || !hostEngines.value.checked) {
       return {
         available: false,
-        statusText: "检测中",
-        statusType: "info",
         reason: "正在通过终端检测宿主机是否安装 mpv…",
         hostText: "正在检测宿主机 mpv…",
       };
@@ -197,49 +157,34 @@ export const usePlaySettings = (): SettingConfig => {
     if (!hostInstalled) {
       return {
         available: false,
-        statusText: "不可用",
-        statusType: "warning",
         reason: "宿主机未检测到 mpv，请先在终端安装 MPV 并确保其在 PATH 中",
-        hostText: "未检测到 mpv",
+        hostText: "mpv 不可用（未检测到命令）",
       };
     }
 
     return {
       available: true,
-      statusText: "可用",
-      statusType: "success",
       reason: "",
-      hostText: `检测到 mpv${detail ? `（${detail}）` : ""}`,
+      hostText: `mpv 可用${detail ? `（${detail}）` : ""}`,
     };
   });
 
-  // 引擎选项（根据宿主机检测与运行环境动态生成可用状态）
-  const audioEngineOptions = computed<EngineSelectOption[]>(() => [
-    {
-      label: "Web Audio (默认)",
-      value: "element",
-      statusText: "可用",
-      statusType: "success",
-    },
+  // 引擎选项（使用 naive-ui 默认简洁样式，仅根据可用性禁用）
+  const audioEngineOptions = computed<SelectOption[]>(() => [
+    { label: "Web Audio (默认)", value: "element" },
     {
       label: "FFmpeg",
       value: "ffmpeg",
       disabled: !ffmpegState.value.available,
-      statusText: ffmpegState.value.statusText,
-      statusType: ffmpegState.value.statusType,
-      unavailableReason: ffmpegState.value.reason,
     },
     {
       label: "MPV",
       value: "mpv",
       disabled: !mpvState.value.available,
-      statusText: mpvState.value.statusText,
-      statusType: mpvState.value.statusType,
-      unavailableReason: mpvState.value.reason,
     },
   ]);
 
-  // 音频引擎选项渲染函数 (处理可用状态标签与禁用状态的 Tooltip)
+  // 音频引擎选项渲染函数 (仅禁用项包裹 Tooltip 说明原因)
   const renderAudioEngineOption = ({
     node,
     option,
@@ -247,41 +192,27 @@ export const usePlaySettings = (): SettingConfig => {
     node: VNodeChild;
     option: SelectOption;
   }) => {
-    const extra = option as EngineSelectOption;
-    const content: VNodeChild = h(
-      "div",
-      {
-        style:
-          "display:flex;align-items:center;justify-content:space-between;gap:16px;width:100%;padding-right:4px;",
-      },
-      [
-        h("span", { style: "display:inline-flex;align-items:center;min-width:0;" }, [node]),
-        extra.statusText
-          ? h(
-              NTag,
-              {
-                size: "small",
-                round: true,
-                bordered: false,
-                type: extra.statusType ?? (option.disabled ? "warning" : "success"),
-              },
-              { default: () => extra.statusText },
-            )
-          : null,
-      ],
-    );
-
-    if (option.disabled) {
+    if (option.value === "ffmpeg" && option.disabled) {
       return h(
         NTooltip,
         { placement: "left", keepAliveOnHover: false },
         {
-          trigger: () => h("div", { style: "cursor: not-allowed; width: 100%;" }, [content]),
-          default: () => extra.unavailableReason || "当前环境不支持该引擎",
+          trigger: () => h("div", { style: "cursor: not-allowed;" }, [node]),
+          default: () => ffmpegState.value.reason || "宿主机未检测到 ffmpeg",
         },
       );
     }
-    return content;
+    if (option.value === "mpv" && option.disabled) {
+      return h(
+        NTooltip,
+        { placement: "left", keepAliveOnHover: false },
+        {
+          trigger: () => h("div", { style: "cursor: not-allowed;" }, [node]),
+          default: () => mpvState.value.reason || "宿主机未检测到 mpv",
+        },
+      );
+    }
+    return node;
   };
 
   // 当前选中的引擎值

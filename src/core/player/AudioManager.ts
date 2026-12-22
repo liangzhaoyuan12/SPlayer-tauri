@@ -1,6 +1,5 @@
 import { useSettingStore } from "@/stores";
 import { checkHostEngines, hasDesktopBridge } from "@/utils/engineAvailability";
-import { checkIsolationSupport } from "@/utils/env";
 import { ref } from "vue";
 import { TypedEventTarget } from "@/utils/TypedEventTarget";
 import { AudioElementPlayer } from "../audio-player/AudioElementPlayer";
@@ -82,8 +81,8 @@ class AudioManager extends TypedEventTarget<AudioEventMap> implements IPlaybackE
       return "element";
     }
     if (audioEngine === "ffmpeg") {
-      if (checkIsolationSupport()) return "ffmpeg";
-      console.warn("[AudioManager] 环境未隔离，从 FFmpeg 回退到 Web Audio");
+      if (hasDesktopBridge()) return "ffmpeg";
+      console.warn("[AudioManager] 当前环境不支持系统 FFmpeg 引擎，回退到 Web Audio");
     }
     return "element";
   }
