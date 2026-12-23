@@ -227,6 +227,10 @@ const configLoaded = ref(false);
 // 是否运行在原生 Wayland（Wayland 下无法由客户端设置窗口坐标/置顶）
 const isWayland = ref(false);
 
+// 原生 Wayland 且合成器支持 zwlr_layer_shell_v1 时，窗口为 Overlay 层 surface，
+// 使用边距自定义拖动；否则降级为普通 xdg_toplevel，使用 Tauri start_dragging 原生拖动。
+const isLayerShell = ref(false);
+
 /** 应用后端下发的歌词配置 */
 const applyLyricConfig = (config?: Partial<LyricConfig> | null) => {
   if (!config || typeof config !== "object") return;
@@ -514,8 +518,12 @@ const dragState = reactive({
   isDragging: false,
   startX: 0,
   startY: 0,
+  // layer-shell 下使用客户端本地坐标差值拖动（Wayland 没有全局屏幕坐标）
+  useLocalCoords: false,
   startWinX: 0,
   startWinY: 0,
+  currentWinX: 0,
+  currentWinY: 0,
   winWidth: 0,
   winHeight: 0,
   // 拖拽时使用的屏幕边界
@@ -537,9 +545,10 @@ const onDocPointerDown = (event: PointerEvent) => {
   if (!target) return;
   // 过滤 header 中的按钮：不触发拖拽
   if (target.closest(".menu-btn")) return;
-  // 原生 Wayland 协议不允许客户端直接设置窗口坐标，
-  // 使用合成器提供的交互式移动（xdg_toplevel.move）
-  if (isWayland.value) {
+  // 原生 Wayland 协议不允许客户端直接设置窗口坐标：
+  // - 普通 xdg_toplevel 降级窗口使用合成器提供的交互式移动（xdg_toplevel.move）
+  // - layer-shell Overlay 窗口没有 move 请求，改用本地指针坐标差更新边距
+  if (isWayland.value && !isLayerShell.value) {
     sendToMain("desktop-lyric:start-drag");
     event.preventDefault();
     return;
@@ -547,11 +556,15 @@ const onDocPointerDown = (event: PointerEvent) => {
   // 使用缓存数据
   const safeWidth = cachedBounds.width > 0 ? cachedBounds.width : 800;
   const safeHeight = cachedBounds.height > 0 ? cachedBounds.height : 180;
+  const useLocalCoords = isWayland.value && isLayerShell.value;
   dragState.isDragging = true;
-  dragState.startX = event.screenX ?? 0;
-  dragState.startY = event.screenY ?? 0;
+  dragState.useLocalCoords = useLocalCoords;
+  dragState.startX = useLocalCoords ? event.clientX : (event.screenX ?? 0);
+  dragState.startY = useLocalCoords ? event.clientY : (event.screenY ?? 0);
   dragState.startWinX = cachedBounds.x;
   dragState.startWinY = cachedBounds.y;
+  dragState.currentWinX = cachedBounds.x;
+  dragState.currentWinY = cachedBounds.y;
   dragState.winWidth = safeWidth;
   dragState.winHeight = safeHeight;
   // 使用缓存的屏幕边界
@@ -578,8 +591,19 @@ const onDocPointerDown = (event: PointerEvent) => {
  */
 const onDocPointerMove = useThrottleFn((event: PointerEvent) => {
   if (!dragState.isDragging || lyricConfig.isLock) return;
-  let newWinX = Math.round(dragState.startWinX + (event.screenX - dragState.startX));
-  let newWinY = Math.round(dragState.startWinY + (event.screenY - dragState.startY));
+  let newWinX: number;
+  let newWinY: number;
+  if (dragState.useLocalCoords) {
+    // layer-shell 下窗口会随指针移动，本地坐标回到按下时的锚点，
+    // 因此每次用 local - grabOffset 得到本次移动增量并累加到当前位置
+    const deltaX = event.clientX - dragState.startX;
+    const deltaY = event.clientY - dragState.startY;
+    newWinX = Math.round(dragState.currentWinX + deltaX);
+    newWinY = Math.round(dragState.currentWinY + deltaY);
+  } else {
+    newWinX = Math.round(dragState.startWinX + (event.screenX - dragState.startX));
+    newWinY = Math.round(dragState.startWinY + (event.screenY - dragState.startY));
+  }
   // 是否限制在屏幕边界（支持多屏）- 使用缓存的边界数据同步计算
   if (lyricConfig.limitBounds) {
     newWinX = Math.round(
@@ -588,6 +612,10 @@ const onDocPointerMove = useThrottleFn((event: PointerEvent) => {
     newWinY = Math.round(
       Math.max(dragState.minY, Math.min(dragState.maxY - dragState.winHeight, newWinY)),
     );
+  }
+  if (dragState.useLocalCoords) {
+    dragState.currentWinX = newWinX;
+    dragState.currentWinY = newWinY;
   }
   sendToMain("desktop-lyric:move", newWinX, newWinY, dragState.winWidth, dragState.winHeight);
 }, 16);
@@ -784,6 +812,7 @@ onMounted(async () => {
     ]);
     applyLyricConfig(config);
     isWayland.value = Boolean(platform?.wayland);
+    isLayerShell.value = Boolean(platform?.layerShell);
   } catch (e) {
     console.warn("Failed to get desktop lyric option:", e);
   }

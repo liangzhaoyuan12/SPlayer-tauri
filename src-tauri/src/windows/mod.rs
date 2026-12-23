@@ -12,11 +12,15 @@ use crate::store::Store;
 use crate::AppState;
 
 pub mod taskbar_lyric;
+#[cfg(target_os = "linux")]
+pub mod lyric_layer_shell;
 
 /// 强制将桌面歌词窗口重新置顶。
 /// 说明：Tauri/tao 的 `set_always_on_top(true)` 在标志位已为 true 时是空操作，
 /// 而 `set_ignore_cursor_events` 等操作会重写窗口扩展样式，可能使窗口丢失 topmost，
-/// 因此这里在 Windows 上直接用 SetWindowPos(HWND_TOPMOST) 重新声明置顶。
+/// 因此这里在 Windows 上仍调用内置 always_on_top，并直接用 SetWindowPos(HWND_TOPMOST) 兜底重布置顶。
+/// Linux 原生 Wayland 不支持客户端置顶（layer-shell 已通过 Overlay 层保证置顶，普通 xdg_toplevel 则按降级方案显示），
+/// 因此原生 Wayland 下跳过无效调用。
 pub fn ensure_lyric_topmost(win: &WebviewWindow) {
     // 原生 Wayland 协议不支持客户端置顶，调用 GTK set_keep_above 为空操作，
     // 直接跳过以避免无意义调用与告警刷屏
@@ -29,6 +33,7 @@ pub fn ensure_lyric_topmost(win: &WebviewWindow) {
         use windows::Win32::UI::WindowsAndMessaging::{
             SetWindowPos, HWND_TOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
         };
+        let _ = win.set_always_on_top(true);
         if let Ok(hwnd) = win.hwnd() {
             unsafe {
                 let _ = SetWindowPos(
@@ -187,6 +192,9 @@ pub fn create_lyric_window(app: &AppHandle, state: &Arc<AppState>) -> Option<Web
     let x = cfg.get("x").and_then(|v| v.as_f64());
     let y = cfg.get("y").and_then(|v| v.as_f64());
     drop(store);
+    // 原生 Wayland 下客户端置顶无效：若合成器支持 layer-shell 则后续切换到 Overlay 层 surface，
+    // 否则按方案降级为普通 xdg_toplevel 窗口，不请求 always_on_top。
+    let native_wayland = crate::ipc::lyric::is_native_wayland();
     let mut builder = WebviewWindowBuilder::new(
         app,
         "lyric",
@@ -199,7 +207,7 @@ pub fn create_lyric_window(app: &AppHandle, state: &Arc<AppState>) -> Option<Web
         .transparent(true)
         .shadow(false)
         .decorations(false)
-        .always_on_top(true)
+        .always_on_top(!native_wayland)
         .skip_taskbar(true)
         .resizable(true)
         .minimizable(false)
@@ -220,6 +228,23 @@ pub fn create_lyric_window(app: &AppHandle, state: &Arc<AppState>) -> Option<Web
     });
     match builder.build() {
         Ok(win) => {
+            #[cfg(target_os = "linux")]
+            {
+                let enabled = crate::windows::lyric_layer_shell::init_for_lyric_window(
+                    &win, x, y, width, height,
+                );
+                state.lyric_state.lock().unwrap().layer_shell = enabled;
+                if native_wayland && !enabled {
+                    logger::info(
+                        "windows",
+                        "合成器不支持 zwlr_layer_shell_v1，桌面歌词降级为普通 xdg_toplevel 窗口（不置顶，使用 start_dragging 原生拖动）",
+                    );
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (native_wayland, x, y);
+            }
             let app_handle = app.clone();
             win.on_window_event(move |event| {
                 let app = app_handle.clone();
@@ -230,7 +255,10 @@ pub fn create_lyric_window(app: &AppHandle, state: &Arc<AppState>) -> Option<Web
                         {
                             let mut ls = state.lyric_state.lock().unwrap();
                             ls.cursor_watch_gen = ls.cursor_watch_gen.wrapping_add(1);
+                            ls.layer_shell = false;
                         }
+                        #[cfg(target_os = "linux")]
+                        crate::windows::lyric_layer_shell::reset_state();
                         {
                             let mut tray = state.tray.lock().unwrap();
                             tray.desktop_lyric_show = false;

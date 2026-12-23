@@ -47,6 +47,8 @@ impl Default for TrayState {
 pub struct LyricState {
     pub is_locked: bool,
     pub move_handler_bound: bool,
+    /// 是否已成功启用 Linux Wayland layer-shell（Overlay layer surface）
+    pub layer_shell: bool,
     /// 光标监听线程代际，窗口销毁/重建时递增以停止旧线程
     pub cursor_watch_gen: u64,
 }
@@ -136,6 +138,7 @@ impl AppState {
             lyric_state: Mutex::new(LyricState {
                 is_locked: initial_lock,
                 move_handler_bound: false,
+                layer_shell: false,
                 cursor_watch_gen: 0,
             }),
             lyric_window_lock: Mutex::new(()),

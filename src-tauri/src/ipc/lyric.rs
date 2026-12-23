@@ -10,6 +10,13 @@ use crate::AppState;
 pub fn is_native_wayland() -> bool {
     #[cfg(target_os = "linux")]
     {
+        // GTK 初始化后直接询问 GDK 实际使用的后端，避免环境变量与实际后端不一致
+        if gtk::is_initialized_main_thread() {
+            if let Some(display) = gtk::gdk::Display::default() {
+                use gtk::prelude::*;
+                return display.backend().is_wayland();
+            }
+        }
         let has_wayland = std::env::var_os("WAYLAND_DISPLAY")
             .map(|v| !v.is_empty())
             .unwrap_or(false);
@@ -153,11 +160,30 @@ pub async fn handle_invoke(
             }
             Ok(config)
         }
-        "desktop-lyric:get-platform" => Ok(json!({
-            "wayland": is_native_wayland(),
-        })),
+        "desktop-lyric:get-platform" => {
+            let layer_shell = state.lyric_state.lock().unwrap().layer_shell;
+            Ok(json!({
+                "wayland": is_native_wayland(),
+                "layerShell": layer_shell,
+            }))
+        }
         "desktop-lyric:get-bounds" => {
             let Some(win) = app.get_webview_window("lyric") else { return Ok(json!({})) };
+            // layer-shell 窗口由合成器按锚点与边距定位，outer_position 在 Wayland 下不可靠，
+            // 直接返回应用内部保存的逻辑位置（与桌面歌词拖动坐标体系一致）。
+            if state.lyric_state.lock().unwrap().layer_shell {
+                let cfg = state.store_get("lyric").unwrap_or_else(|| json!({}));
+                let x = cfg.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let y = cfg.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let width = cfg.get("width").and_then(|v| v.as_f64()).unwrap_or(800.0);
+                let height = cfg.get("height").and_then(|v| v.as_f64()).unwrap_or(136.0);
+                return Ok(json!({
+                    "x": x,
+                    "y": y,
+                    "width": width,
+                    "height": height
+                }));
+            }
             let scale = win.scale_factor().unwrap_or(1.0);
             let pos = win.outer_position().ok();
             let size = win.inner_size().ok();
@@ -326,8 +352,15 @@ pub async fn handle_send(app: &AppHandle, _from: &str, channel: &str, args: &[Va
             let y = super::f64_arg(args, 1);
             let width = super::f64_arg(args, 2);
             let height = super::f64_arg(args, 3);
+            let layer_shell = state.lyric_state.lock().unwrap().layer_shell;
             if let Some(win) = app.get_webview_window("lyric") {
-                let _ = win.set_position(LogicalPosition::new(x, y));
+                if layer_shell {
+                    // layer-shell 不支持客户端 set_position，通过更新锚点边距移动
+                    #[cfg(target_os = "linux")]
+                    crate::windows::lyric_layer_shell::update_position(app, x, y, width, height);
+                } else {
+                    let _ = win.set_position(LogicalPosition::new(x, y));
+                }
                 let _ = win.set_size(Size::Logical(LogicalSize::new(width, height)));
             }
             let mut store = state.store.lock().unwrap();
