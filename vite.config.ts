@@ -93,6 +93,10 @@ export default defineConfig({
     outDir: "dist",
     minify: "terser",
     sourcemap: false,
+    // 桌面端资源全部内嵌本地加载，无网络下载瓶颈；stores 分块（含 naive-ui/pixi 等共享依赖）
+    // 约 2.2MB，按 Vite 默认 500kB 阈值会产生无关告警，这里放宽阈值。
+    // 若后续要优化启动解析耗时，可再对大依赖做动态 import 拆分（注意保持 shim 初始化顺序）。
+    chunkSizeWarningLimit: 2300,
     terserOptions: {
       compress: {
         pure_funcs: ["console.log"],

@@ -240,8 +240,9 @@ function findWasmBinary() {
   if (Module["locateFile"]) {
     return locateFile("ffmpeg.wasm");
   }
-  // Use bundler-friendly `new URL(..., import.meta.url)` pattern; works in browsers too.
-  return new URL("ffmpeg.wasm", import.meta.url).href;
+  // 兜底路径指向 public 下的 /wasm/ffmpeg.wasm（与 worker 中 locateFile 保持一致），
+  // 避免构建期相对模块目录解析到不存在的 ffmpeg.wasm 并触发 Vite 警告。
+  return new URL("/wasm/ffmpeg.wasm", import.meta.url).href;
 }
 
 function getBinarySync(file) {
