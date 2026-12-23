@@ -119,6 +119,7 @@ pub async fn handle_invoke(
         "win-state" | "set-zoom-factor" | "get-zoom-factor" => {
             crate::windows::handle_invoke(app, from, channel, &args).await
         }
+        "window:show-system-menu" => crate::windows::window_menu::handle_invoke(app, from, &args),
         "file-exists" | "save-file" | "get-default-dir" | "local-music-sync"
         | "get-downloaded-songs" | "get-music-metadata" | "set-music-metadata"
         | "get-music-lyric" | "get-music-cover" | "read-local-lyric" | "delete-file"

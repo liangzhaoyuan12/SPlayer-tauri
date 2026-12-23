@@ -12,6 +12,7 @@ use crate::store::Store;
 use crate::AppState;
 
 pub mod taskbar_lyric;
+pub mod window_menu;
 #[cfg(target_os = "linux")]
 pub mod lyric_layer_shell;
 

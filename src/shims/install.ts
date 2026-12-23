@@ -402,6 +402,28 @@ const install = () => {
     true,
   );
 
+  // 拖拽区域右键：请求桌面环境弹出系统级窗口菜单（GNOME/KDE 等合成器提供的窗口菜单，含“置顶”等）
+  // 仅 Linux 支持：Wayland 走 xdg_toplevel.show_window_menu，X11 走 _GTK_SHOW_WINDOW_MENU
+  const isLinuxDesktop =
+    navigator.userAgent.includes("Linux") && !/Android/i.test(navigator.userAgent);
+  document.addEventListener(
+    "contextmenu",
+    (event) => {
+      if (!isLinuxDesktop) return;
+      const target = event.target as Element | null;
+      if (!target) return;
+      const dragEl = target.closest?.("[data-tauri-drag-region]");
+      if (!dragEl) return;
+      if (isNoDragRegion(target, dragEl)) return;
+      event.preventDefault();
+      void invoke("ipc_invoke", {
+        channel: "window:show-system-menu",
+        args: [event.clientX, event.clientY],
+      }).catch(() => {});
+    },
+    true,
+  );
+
   // 跨域图片经同源代理加载，避免 COEP 拦截
   try {
     const imgSrcDesc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src");

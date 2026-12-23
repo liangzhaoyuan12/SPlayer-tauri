@@ -12,6 +12,8 @@ import { onMounted, watch } from "vue";
 
 /** 最终聚焦主窗口的延迟时间（毫秒） */
 const FINAL_FOCUS_DELAY_MS = 500;
+/** 原生 Wayland 下主窗口聚焦完成后再显示歌词窗口的延迟（毫秒） */
+const LYRIC_SHOW_AFTER_FOCUS_MS = 150;
 
 /**
  * 应用初始化时需要执行的操作
@@ -88,7 +90,25 @@ export const useInit = () => {
         true,
       );
       // 显示桌面歌词
-      window.electron.ipcRenderer.send("desktop-lyric:toggle", statusStore.showDesktopLyric);
+      // 原生 Wayland 下客户端无法置顶歌词窗口（合成器不支持 always_on_top），且主窗口重新聚焦会被提升到
+      // 歌词窗口之上；因此原生 Wayland 下延后到主窗口聚焦完成后再创建歌词窗口，使其作为最后映射的窗口
+      // 显示在最上层，再由用户通过系统窗口右键菜单自行选择“置顶”。
+      const platform = await window.electron.ipcRenderer
+        .invoke("desktop-lyric:get-platform")
+        .catch(() => null);
+      const isNativeWayland = Boolean(platform?.wayland);
+      if (isNativeWayland) {
+        if (statusStore.showDesktopLyric) {
+          setTimeout(() => {
+            window.electron.ipcRenderer.send("win-show-main");
+            setTimeout(() => {
+              window.electron.ipcRenderer.send("desktop-lyric:toggle", true);
+            }, LYRIC_SHOW_AFTER_FOCUS_MS);
+          }, FINAL_FOCUS_DELAY_MS);
+        }
+      } else {
+        window.electron.ipcRenderer.send("desktop-lyric:toggle", statusStore.showDesktopLyric);
+      }
       // 检查更新
       if (settingStore.checkUpdateOnStart) window.electron.ipcRenderer.send("check-update", false);
       // 如果启用macOS歌词，发送初始数据
@@ -96,7 +116,7 @@ export const useInit = () => {
         window.electron.ipcRenderer.send(TASKBAR_IPC_CHANNELS.REQUEST_DATA);
       }
       // 确保主窗口在最后获得焦点
-      if (statusStore.showDesktopLyric) {
+      if (statusStore.showDesktopLyric && !isNativeWayland) {
         setTimeout(() => {
           window.electron.ipcRenderer.send("win-show-main");
         }, FINAL_FOCUS_DELAY_MS);

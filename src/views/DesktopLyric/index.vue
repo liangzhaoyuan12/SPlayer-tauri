@@ -158,6 +158,7 @@
 <script setup lang="ts">
 import { LyricWord } from "@applemusic-like-lyrics/lyric";
 import { calculateLyricIndex, getSafeEndTime } from "@/utils/calc";
+import { isLinux } from "@/utils/env";
 import { LyricConfig, LyricData, RenderLine } from "@/types/desktop-lyric";
 import defaultDesktopLyricConfig from "@/assets/data/lyricConfig";
 
@@ -741,6 +742,15 @@ const sendToMainWin = (eventName: string, ...args: any[]) => {
   window.electron.ipcRenderer.send("send-to-main-win", eventName, ...args);
 };
 
+// 右键：请求桌面环境弹出系统级窗口菜单（GNOME/KDE 等合成器提供的窗口菜单，含“置顶”等）
+const handleContextMenu = (event: MouseEvent) => {
+  if (!isLinux) return;
+  event.preventDefault();
+  void window.electron.ipcRenderer
+    .invoke("window:show-system-menu", event.clientX, event.clientY)
+    .catch(() => {});
+};
+
 // 切换桌面歌词锁定状态
 const toggleLyricLock = () => {
   const next = !lyricConfig.isLock;
@@ -835,6 +845,8 @@ onMounted(async () => {
   }
   // 拖拽入口（支持鼠标和触摸）
   document.addEventListener("pointerdown", onDocPointerDown);
+  // 右键菜单
+  document.addEventListener("contextmenu", handleContextMenu);
   // 监听鼠标移动，控制 hover 状态
   document.addEventListener("mousemove", handleMouseMove);
   // 监听鼠标移出窗口，重置 hover 状态
@@ -846,6 +858,7 @@ onBeforeUnmount(() => {
   pauseSeek();
   // 解绑事件
   document.removeEventListener("pointerdown", onDocPointerDown);
+  document.removeEventListener("contextmenu", handleContextMenu);
   document.removeEventListener("mousemove", handleMouseMove);
   document.removeEventListener("mouseleave", handleMouseLeave);
   if (dragState.isDragging) onDocPointerUp();

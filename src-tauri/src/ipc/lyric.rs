@@ -113,8 +113,11 @@ pub fn start_lyric_cursor_watch(app: &AppHandle, state: &Arc<AppState>) {
                 last_ignore = Some(ignore);
                 crate::windows::ensure_lyric_topmost(&win);
             }
-            // 定期重新置顶，避免系统或样式重写导致 topmost 丢失
-            if last_topmost.elapsed() >= Duration::from_secs(1) {
+            // 仅 Windows 需要定期重布置顶（扩展样式被重写后 topmost 可能丢失）；
+            // Linux/macOS 由窗口管理器维护置顶状态，且 Linux 下用户可通过系统窗口菜单
+            // （xdg_toplevel.show_window_menu / _GTK_SHOW_WINDOW_MENU）自行取消或开启置顶，
+            // 定期重设会覆盖用户的选择。
+            if cfg!(windows) && last_topmost.elapsed() >= Duration::from_secs(1) {
                 crate::windows::ensure_lyric_topmost(&win);
                 last_topmost = Instant::now();
             }
