@@ -106,6 +106,8 @@ export default defineConfig({
       output: {
         manualChunks: {
           stores: ["src/stores/data.ts", "src/stores/index.ts"],
+          // 保证 shim（install.ts）不依赖 stores 分块，避免 store/env 在 shim 安装前求值
+          "media-url": ["src/utils/mediaUrl.ts"],
         },
       },
     },

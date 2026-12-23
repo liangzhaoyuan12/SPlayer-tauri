@@ -1,3 +1,10 @@
+// release 构建若未启用 `custom-protocol`，Tauri 会退回 devUrl（开发服务器），
+// 导致正式二进制启动时尝试打开 localhost 并跳转到浏览器。
+#[cfg(all(not(debug_assertions), dev))]
+compile_error!(
+    "release 构建必须启用 custom-protocol：请使用 `cargo tauri build --no-bundle`、`pnpm tauri build` 或 `cargo build --release --features custom-protocol`"
+);
+
 pub mod bridge;
 pub use splayer_server::host_tools;
 pub mod ipc;

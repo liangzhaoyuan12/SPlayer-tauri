@@ -10,8 +10,17 @@ export const isWin = userAgent.includes("Windows");
 export const isMac = userAgent.includes("Macintosh");
 /** 是否为 Linux 系统 */
 export const isLinux = userAgent.includes("Linux");
-/** 是否为 Electron 环境 */
-export const isElectron = userAgent.includes("Electron") || typeof window?.electron !== "undefined";
+/** 是否为 Tauri 环境 */
+export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+/**
+ * 是否为桌面壳环境（Electron 或 Tauri）
+ *
+ * Tauri 下由 `@/shims/install` 模拟 `window.electron`，但该 shim 依赖应用模块，
+ * 可能在 `env.ts` 求值之后才执行，因此额外用同步注入的 `__TAURI_INTERNALS__` 判断。
+ */
+export const isElectron =
+  userAgent.includes("Electron") || isTauri || typeof window?.electron !== "undefined";
 
 /** 是否为移动端 */
 export const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(

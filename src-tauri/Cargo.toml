@@ -61,3 +61,10 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+
+[features]
+# 生产构建必须启用：让 Tauri 从内嵌的 frontendDist 加载页面，
+# 否则会退回到 devUrl（开发服务器），导致 release 直接运行加载失败/打开浏览器。
+# 使用 `cargo tauri build --no-bundle`、`pnpm tauri build` 或
+# `cargo build --release --features custom-protocol`。
+custom-protocol = ["tauri/custom-protocol"]
