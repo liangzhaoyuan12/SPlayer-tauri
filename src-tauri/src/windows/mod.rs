@@ -13,6 +13,42 @@ use crate::AppState;
 
 pub mod taskbar_lyric;
 
+/// 强制将桌面歌词窗口重新置顶。
+/// 说明：Tauri/tao 的 `set_always_on_top(true)` 在标志位已为 true 时是空操作，
+/// 而 `set_ignore_cursor_events` 等操作会重写窗口扩展样式，可能使窗口丢失 topmost，
+/// 因此这里在 Windows 上直接用 SetWindowPos(HWND_TOPMOST) 重新声明置顶。
+pub fn ensure_lyric_topmost(win: &WebviewWindow) {
+    // 原生 Wayland 协议不支持客户端置顶，调用 GTK set_keep_above 为空操作，
+    // 直接跳过以避免无意义调用与告警刷屏
+    #[cfg(target_os = "linux")]
+    if crate::ipc::lyric::is_native_wayland() {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, HWND_TOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        };
+        if let Ok(hwnd) = win.hwnd() {
+            unsafe {
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+                );
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = win.set_always_on_top(true);
+    }
+}
+
 pub fn create_main_window(app: &AppHandle, state: &Arc<AppState>) -> Option<WebviewWindow> {
     let store = state.store.lock().unwrap();
     let win_cfg = store.get("window").unwrap_or_else(|| json!({}));
@@ -179,6 +215,7 @@ pub fn create_lyric_window(app: &AppHandle, state: &Arc<AppState>) -> Option<Web
             let _ = window.set_title("SPlayer - 桌面歌词");
             let _ = window.set_zoom(1.0);
             let _ = window.show();
+            ensure_lyric_topmost(&window);
         }
     });
     match builder.build() {
@@ -190,6 +227,15 @@ pub fn create_lyric_window(app: &AppHandle, state: &Arc<AppState>) -> Option<Web
                 match event {
                     tauri::WindowEvent::CloseRequested { .. } => {}
                     tauri::WindowEvent::Destroyed => {
+                        {
+                            let mut ls = state.lyric_state.lock().unwrap();
+                            ls.cursor_watch_gen = ls.cursor_watch_gen.wrapping_add(1);
+                        }
+                        {
+                            let mut tray = state.tray.lock().unwrap();
+                            tray.desktop_lyric_show = false;
+                        }
+                        crate::services::tray::refresh_tray(&app);
                         emit_to(&app, "main", "desktop-lyric:close", vec![]);
                     }
                     tauri::WindowEvent::Resized(size) => {

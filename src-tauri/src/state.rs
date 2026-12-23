@@ -47,6 +47,8 @@ impl Default for TrayState {
 pub struct LyricState {
     pub is_locked: bool,
     pub move_handler_bound: bool,
+    /// 光标监听线程代际，窗口销毁/重建时递增以停止旧线程
+    pub cursor_watch_gen: u64,
 }
 
 pub struct AppState {
@@ -68,6 +70,8 @@ pub struct AppState {
     pub prevent_sleep_child: Mutex<Option<std::process::Child>>,
     pub tray: Mutex<TrayState>,
     pub lyric_state: Mutex<LyricState>,
+    /// 串行化桌面歌词窗口的创建/关闭操作，避免并发 toggle 产生竞态
+    pub lyric_window_lock: Mutex<()>,
     pub login_task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     pub progress: Mutex<(f64, String)>,
     pub current_play_state: Mutex<bool>,
@@ -125,11 +129,16 @@ impl AppState {
             first_launch: AtomicBool::new(true),
             prevent_sleep: AtomicBool::new(false),
             prevent_sleep_child: Mutex::new(None),
-            tray: Mutex::new(TrayState::default()),
+            tray: Mutex::new(TrayState {
+                desktop_lyric_lock: initial_lock,
+                ..Default::default()
+            }),
             lyric_state: Mutex::new(LyricState {
                 is_locked: initial_lock,
                 move_handler_bound: false,
+                cursor_watch_gen: 0,
             }),
+            lyric_window_lock: Mutex::new(()),
             login_task: Mutex::new(None),
             progress: Mutex::new((-1.0, "normal".into())),
             current_play_state: Mutex::new(false),

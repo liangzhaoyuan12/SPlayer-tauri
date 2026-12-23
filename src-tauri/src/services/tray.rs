@@ -232,20 +232,7 @@ fn handle_tray_menu_event(app: &AppHandle, id: &str) {
         "toggle-desktop-lyric" => emit_main("desktop-lyric:toggle", vec![]),
         "toggle-desktop-lyric-lock" => {
             let desktop_lock = state.tray.lock().unwrap().desktop_lyric_lock;
-            let mut store = state.store.lock().unwrap();
-            let mut cfg = store.get("lyric.config").unwrap_or_else(|| json!({}));
-            if let Some(obj) = cfg.as_object_mut() {
-                obj.insert("isLock".into(), json!(!desktop_lock));
-            }
-            store.set("lyric.config", cfg.clone());
-            drop(store);
-            if let Some(win) = app.get_webview_window("lyric") {
-                use tauri::Emitter;
-                let _ = win.emit(
-                    "splayer://ipc/desktop-lyric:update-option",
-                    json!({"args": [cfg]}),
-                );
-            }
+            crate::ipc::lyric::set_lyric_lock(app, &state, !desktop_lock);
         }
         "toggle-taskbar-lyric" => emit_main("toggle-taskbar-lyric", vec![]),
         "setting" => {

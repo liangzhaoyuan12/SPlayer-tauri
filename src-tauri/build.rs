@@ -41,8 +41,9 @@ fn generate_resource_table(manifest_dir: &Path, subdir: &str, fn_name: &str, out
 
 fn main() {
     // 旧版 cargo-tauri（如 2.11.4）会在 build 时注入已弃用的 STATIC_VCRUNTIME 环境变量，
-    // 触发 tauri-build 的弃用告警。静态链接 VC 运行时现由 tauri.conf.json 的
-    // build.windows.staticVCRuntime 控制，这里移除注入变量以兼容新旧 CLI。
+    // 触发 tauri-build 的弃用告警，这里移除注入变量以兼容新旧 CLI。
+    // 注意：tauri.conf.json 的 build.windows.staticVCRuntime 不在配置 schema 中，
+    // 会导致 `cargo tauri build` 校验失败，因此不写入配置文件。
     // SAFETY: 构建脚本在启动阶段单线程运行，此处没有任何并发线程访问环境变量。
     unsafe {
         env::remove_var("STATIC_VCRUNTIME");

@@ -40,12 +40,7 @@
           >
             <SvgIcon name="Settings" />
           </div>
-          <div
-            class="menu-btn lock-btn"
-            @mouseenter.stop="tempToggleLyricLock(false)"
-            @mouseleave.stop="tempToggleLyricLock(true)"
-            @click.stop="toggleLyricLock"
-          >
+          <div class="menu-btn lock-btn" @click.stop="toggleLyricLock">
             <SvgIcon :name="lyricConfig.isLock ? 'LockOpen' : 'Lock'" />
           </div>
           <div class="menu-btn" @click.stop="sendToMain('desktop-lyric:close')">
@@ -226,6 +221,19 @@ const lyricConfig = reactive<LyricConfig>({
   ...defaultDesktopLyricConfig,
 });
 
+// 是否已收到后端配置（未收到前不要根据默认值调整窗口高度/字体）
+const configLoaded = ref(false);
+
+// 是否运行在原生 Wayland（Wayland 下无法由客户端设置窗口坐标/置顶）
+const isWayland = ref(false);
+
+/** 应用后端下发的歌词配置 */
+const applyLyricConfig = (config?: Partial<LyricConfig> | null) => {
+  if (!config || typeof config !== "object") return;
+  Object.assign(lyricConfig, config);
+  configLoaded.value = true;
+};
+
 // hover 状态控制
 const isHovered = ref<boolean>(false);
 
@@ -246,7 +254,8 @@ const { start: startHoverTimer } = useTimeoutFn(
 const handleMouseMove = () => {
   // 设置 hover 状态（锁定和非锁定状态都响应）
   isHovered.value = true;
-  startHoverTimer();
+  // 锁定状态下保持解锁按钮可见，直到鼠标离开窗口
+  if (!lyricConfig.isLock) startHoverTimer();
 };
 
 /**
@@ -528,6 +537,13 @@ const onDocPointerDown = (event: PointerEvent) => {
   if (!target) return;
   // 过滤 header 中的按钮：不触发拖拽
   if (target.closest(".menu-btn")) return;
+  // 原生 Wayland 协议不允许客户端直接设置窗口坐标，
+  // 使用合成器提供的交互式移动（xdg_toplevel.move）
+  if (isWayland.value) {
+    sendToMain("desktop-lyric:start-drag");
+    event.preventDefault();
+    return;
+  }
   // 使用缓存数据
   const safeWidth = cachedBounds.width > 0 ? cachedBounds.width : 800;
   const safeHeight = cachedBounds.height > 0 ? cachedBounds.height : 180;
@@ -641,7 +657,7 @@ const debouncedSaveConfig = useDebounceFn((size: number) => {
 watch(computedFontSize, (size) => {
   if (!Number.isFinite(size)) return;
   if (dragState.isDragging) return;
-  if (isInitializing.value) return;
+  if (isInitializing.value || !configLoaded.value) return;
 
   // 容差判断：差异 > 1 才更新
   if (Math.abs(lyricConfig.fontSize - size) > 1) {
@@ -677,6 +693,7 @@ const pushWindowHeight = (nextHeight: number) => {
 watch(
   () => lyricConfig.fontSize,
   (size) => {
+    if (!configLoaded.value) return;
     const height = fontSizeToHeight(size);
     // 只有当当前高度与目标高度差异较大时才调整（防止循环触发）
     if (height && Math.abs(height - winHeight.value) > 2) {
@@ -698,23 +715,15 @@ const sendToMainWin = (eventName: string, ...args: any[]) => {
 
 // 切换桌面歌词锁定状态
 const toggleLyricLock = () => {
-  sendToMain("desktop-lyric:toggle-lock", { lock: !lyricConfig.isLock });
-  lyricConfig.isLock = !lyricConfig.isLock;
+  const next = !lyricConfig.isLock;
+  // 乐观更新本地状态，后端会广播最终配置进行确认
+  lyricConfig.isLock = next;
+  sendToMain("desktop-lyric:toggle-lock", { lock: next });
 };
 
-/**
- * 临时切换桌面歌词锁定状态
- * @param isLock 是否锁定
- */
-const tempToggleLyricLock = (isLock: boolean) => {
-  // 是否已经解锁
-  if (!lyricConfig.isLock) return;
-  sendToMain("desktop-lyric:toggle-lock", { lock: isLock, temp: true });
-};
-
-onMounted(() => {
-  // 接收歌词数据
-  window.electron.ipcRenderer.on(
+onMounted(async () => {
+  // 接收歌词数据（等待事件通道真正注册完成，避免初始化数据丢失）
+  await window.electron.ipcRenderer.on(
     "desktop-lyric:update-data",
     (_event, data: LyricData & { sendTimestamp?: number }) => {
       if (shouldIgnoreLoadingUpdate(data)) {
@@ -762,17 +771,22 @@ onMounted(() => {
       }
     },
   );
-  window.electron.ipcRenderer.on("desktop-lyric:update-option", (_event, config: LyricConfig) => {
-    Object.assign(lyricConfig, config);
-    // 根据文字大小改变一次高度
-    const height = fontSizeToHeight(config.fontSize);
-    if (height) pushWindowHeight(height);
-    // 是否锁定
-    sendToMain("desktop-lyric:toggle-lock", { lock: config.isLock });
+  await window.electron.ipcRenderer.on("desktop-lyric:update-option", (_event, config: LyricConfig) => {
+    applyLyricConfig(config);
   });
   // 请求歌词数据及配置
   sendToMain("desktop-lyric:request-data");
-  window.electron.ipcRenderer.invoke("desktop-lyric:get-option");
+  try {
+    // 主动拉取配置/平台信息并直接应用，作为事件下发的兜底，确保不会停留在默认配置
+    const [config, platform] = await Promise.all([
+      window.electron.ipcRenderer.invoke("desktop-lyric:get-option"),
+      window.electron.ipcRenderer.invoke("desktop-lyric:get-platform"),
+    ]);
+    applyLyricConfig(config);
+    isWayland.value = Boolean(platform?.wayland);
+  } catch (e) {
+    console.warn("Failed to get desktop lyric option:", e);
+  }
 
   // 初始化缓存边界数据
   updateCachedBounds();

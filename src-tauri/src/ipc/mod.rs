@@ -132,7 +132,7 @@ pub async fn handle_invoke(
             cache::handle_invoke(app, channel, &args).await
         }
         "desktop-lyric:get-option" | "desktop-lyric:get-bounds" | "desktop-lyric:get-screen-size"
-        | "desktop-lyric:get-virtual-screen-bounds" => {
+        | "desktop-lyric:get-virtual-screen-bounds" | "desktop-lyric:get-platform" => {
             lyric::handle_invoke(app, from, channel, &args).await
         }
         "mpv-check-installed" | "mpv-start" | "mpv-play" | "mpv-get-audio-devices"
@@ -165,7 +165,7 @@ pub async fn handle_send(app: &AppHandle, from: &str, channel: &str, args: Vec<V
         "desktop-lyric:toggle" | "desktop-lyric:update-data" | "desktop-lyric:set-option"
         | "desktop-lyric:move" | "desktop-lyric:resize" | "desktop-lyric:set-height"
         | "desktop-lyric:toggle-fixed-size" | "desktop-lyric:request-data"
-        | "desktop-lyric:close" | "desktop-lyric:toggle-lock" => {
+        | "desktop-lyric:close" | "desktop-lyric:toggle-lock" | "desktop-lyric:start-drag" => {
             lyric::handle_send(app, from, channel, &args).await;
         }
         // 播放/歌词/进度广播（歌词窗口 + 托盘）

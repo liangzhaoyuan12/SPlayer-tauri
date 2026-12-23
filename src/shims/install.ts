@@ -243,9 +243,15 @@ const install = () => {
             console.error("[shim] listener error", channel, err);
           }
         }
-      }).then(() => undefined);
+      })
+        .then(() => undefined)
+        .catch((err) => {
+          console.error("[shim] listen failed:", channel, err);
+          // 允许后续再次注册时重试
+          entry.ready = null;
+        });
     }
-    return entry.ready;
+    return entry.ready ?? Promise.resolve();
   };
 
   const ipcRenderer = {
@@ -258,19 +264,19 @@ const install = () => {
       const result = await invoke("ipc_invoke", { channel, args: encodeValue(args) });
       return decodeValue(result);
     },
-    on: (channel: string, listener: (...args: any[]) => void) => {
+    on: (channel: string, listener: (...args: any[]) => void): Promise<void> => {
       const entry = getEntry(channel);
       entry.listeners.add(listener);
-      void ensureListening(channel);
+      return ensureListening(channel);
     },
-    once: (channel: string, listener: (...args: any[]) => void) => {
+    once: (channel: string, listener: (...args: any[]) => void): Promise<void> => {
       const entry = getEntry(channel);
       const wrapper = (...args: any[]) => {
         entry.listeners.delete(wrapper);
         listener(...args);
       };
       entry.listeners.add(wrapper);
-      void ensureListening(channel);
+      return ensureListening(channel);
     },
     removeListener: (channel: string, listener: (...args: any[]) => void) => {
       listenersMap.get(channel)?.listeners.delete(listener);

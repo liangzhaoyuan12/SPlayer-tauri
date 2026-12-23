@@ -1,9 +1,138 @@
 use serde_json::{json, Value};
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Size};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Size, WebviewWindow};
 
 use crate::ipc::emit_to;
 use crate::AppState;
+
+/// 当前是否运行在原生 Wayland 后端（而非 X11 / XWayland）
+pub fn is_native_wayland() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let has_wayland = std::env::var_os("WAYLAND_DISPLAY")
+            .map(|v| !v.is_empty())
+            .unwrap_or(false);
+        match std::env::var("GDK_BACKEND") {
+            Ok(v) if !v.trim().is_empty() => {
+                for backend in v.split(',') {
+                    match backend.trim().to_ascii_lowercase().as_str() {
+                        "x11" => return false,
+                        "wayland" => return has_wayland,
+                        "*" => break,
+                        _ => {}
+                    }
+                }
+                has_wayland
+            }
+            // 未显式指定 GDK_BACKEND 时 GTK 默认优先 Wayland
+            _ => has_wayland,
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+/// 光标位置查询是否可靠：tao 在 Wayland 后端下恒定返回 (0,0)，不能用于命中判断
+fn can_poll_cursor() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        !is_native_wayland()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        true
+    }
+}
+
+/// 当前光标是否位于歌词窗口的物理矩形内
+fn cursor_inside_window(win: &WebviewWindow) -> Option<bool> {
+    let cursor = win.cursor_position().ok()?;
+    let pos = win.outer_position().ok()?;
+    let size = win.outer_size().ok()?;
+    let left = pos.x as f64;
+    let top = pos.y as f64;
+    let right = left + size.width as f64;
+    let bottom = top + size.height as f64;
+    Some(cursor.x >= left && cursor.x < right && cursor.y >= top && cursor.y < bottom)
+}
+
+/// 计算并应用点击穿透状态：
+/// - 未锁定时始终可交互；
+/// - 锁定且光标在窗口外时点击穿透；
+/// - 锁定但光标进入窗口区域时恢复可交互，使用户能悬停并点击解锁按钮。
+fn desired_cursor_ignore(win: &WebviewWindow, locked: bool) -> bool {
+    if !locked || !can_poll_cursor() {
+        return false;
+    }
+    // 仅在确认光标已离开窗口时才开启点击穿透；查询失败时保持可交互，
+    // 避免窗口进入无法悬停/解锁的死锁状态
+    cursor_inside_window(win).map(|inside| !inside).unwrap_or(false)
+}
+
+fn apply_cursor_ignore(win: &WebviewWindow, locked: bool) {
+    let ignore = desired_cursor_ignore(win, locked);
+    let _ = win.set_ignore_cursor_events(ignore);
+    crate::windows::ensure_lyric_topmost(win);
+}
+
+/// 启动桌面歌词光标监听线程：
+/// 在锁定状态下根据光标位置动态切换点击穿透，并定期重新声明窗口置顶，
+/// 解决 Tauri 下 set_ignore_cursor_events 无法转发鼠标移动事件、导致锁定后
+/// 解锁按钮永远无法悬停/点击，以及窗口偶发丢失置顶的问题。
+pub fn start_lyric_cursor_watch(app: &AppHandle, state: &Arc<AppState>) {
+    let generation = {
+        let mut ls = state.lyric_state.lock().unwrap();
+        ls.cursor_watch_gen = ls.cursor_watch_gen.wrapping_add(1);
+        ls.cursor_watch_gen
+    };
+    let app_handle = app.clone();
+    std::thread::spawn(move || {
+        let mut last_ignore: Option<bool> = None;
+        let mut last_topmost = Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_millis(30));
+            let state = app_handle.state::<Arc<AppState>>();
+            if state.lyric_state.lock().unwrap().cursor_watch_gen != generation {
+                break;
+            }
+            let Some(win) = app_handle.get_webview_window("lyric") else { break };
+            let locked = state.lyric_state.lock().unwrap().is_locked;
+            let ignore = desired_cursor_ignore(&win, locked);
+            if last_ignore != Some(ignore) {
+                let _ = win.set_ignore_cursor_events(ignore);
+                last_ignore = Some(ignore);
+                crate::windows::ensure_lyric_topmost(&win);
+            }
+            // 定期重新置顶，避免系统或样式重写导致 topmost 丢失
+            if last_topmost.elapsed() >= Duration::from_secs(1) {
+                crate::windows::ensure_lyric_topmost(&win);
+                last_topmost = Instant::now();
+            }
+        }
+    });
+}
+
+/// 更新桌面歌词锁定状态（按钮、托盘菜单、设置项共用的唯一入口）
+pub fn set_lyric_lock(app: &AppHandle, state: &Arc<AppState>, lock: bool) {
+    state.lyric_state.lock().unwrap().is_locked = lock;
+    state.tray.lock().unwrap().desktop_lyric_lock = lock;
+    crate::services::tray::refresh_tray(app);
+    state.store_set("lyric.config.isLock", json!(lock));
+    let config = state.store_get("lyric.config").unwrap_or_else(|| json!({}));
+    if let Some(win) = app.get_webview_window("lyric") {
+        let _ = win.emit(
+            "splayer://ipc/desktop-lyric:update-option",
+            json!({"args": [config.clone()]}),
+        );
+        apply_cursor_ignore(&win, lock);
+    }
+    if app.get_webview_window("main").is_some() {
+        emit_to(app, "main", "desktop-lyric:update-option", vec![config]);
+    }
+}
 
 pub fn handle_login_cookie(app: &AppHandle, cookie: &str) {
     emit_to(app, "main", "send-cookies", vec![json!(cookie)]);
@@ -24,6 +153,9 @@ pub async fn handle_invoke(
             }
             Ok(config)
         }
+        "desktop-lyric:get-platform" => Ok(json!({
+            "wayland": is_native_wayland(),
+        })),
         "desktop-lyric:get-bounds" => {
             let Some(win) = app.get_webview_window("lyric") else { return Ok(json!({})) };
             let scale = win.scale_factor().unwrap_or(1.0);
@@ -91,21 +223,25 @@ pub async fn handle_send(app: &AppHandle, _from: &str, channel: &str, args: &[Va
     match channel {
         "desktop-lyric:toggle" => {
             let val = super::bool_arg(args, 0);
+            let _guard = state.lyric_window_lock.lock().unwrap();
             state.tray.lock().unwrap().desktop_lyric_show = val;
             crate::services::tray::refresh_tray(app);
             if val {
                 let existing = app.get_webview_window("lyric");
+                let mut created = false;
                 let lyric_win = if existing.is_none() {
+                    created = true;
                     crate::windows::create_lyric_window(app, &state)
                 } else {
                     existing
                 };
                 if let Some(win) = lyric_win {
-                    let is_locked = state.lyric_state.lock().unwrap().is_locked;
-                    if is_locked {
-                        let _ = win.set_ignore_cursor_events(true);
+                    crate::windows::ensure_lyric_topmost(&win);
+                    if created {
+                        start_lyric_cursor_watch(app, &state);
+                        let is_locked = state.lyric_state.lock().unwrap().is_locked;
+                        apply_cursor_ignore(&win, is_locked);
                     }
-                    let _ = win.set_always_on_top(true);
                 }
             } else if let Some(win) = app.get_webview_window("lyric") {
                 let _ = win.close();
@@ -133,6 +269,18 @@ pub async fn handle_send(app: &AppHandle, _from: &str, channel: &str, args: &[Va
                 new_option = Value::Object(merged);
             }
             state.store_set("lyric.config", new_option.clone());
+            // 如果配置中的锁定状态发生变化，同步后端状态与点击穿透
+            if let Some(lock) = new_option.get("isLock").and_then(|v| v.as_bool()) {
+                let locked = state.lyric_state.lock().unwrap().is_locked;
+                if locked != lock {
+                    state.lyric_state.lock().unwrap().is_locked = lock;
+                    state.tray.lock().unwrap().desktop_lyric_lock = lock;
+                    crate::services::tray::refresh_tray(app);
+                    if let Some(win) = app.get_webview_window("lyric") {
+                        apply_cursor_ignore(&win, lock);
+                    }
+                }
+            }
             if callback {
                 if let Some(win) = app.get_webview_window("lyric") {
                     let _ = win.emit(
@@ -226,6 +374,13 @@ pub async fn handle_send(app: &AppHandle, _from: &str, channel: &str, args: &[Va
                 emit_to(app, "main", "desktop-lyric:request-data", vec![]);
             }
         }
+        "desktop-lyric:start-drag" => {
+            // 原生 Wayland 不允许客户端直接设置窗口坐标，
+            // 交给合成器执行交互式移动（xdg_toplevel.move）
+            if let Some(win) = app.get_webview_window("lyric") {
+                let _ = win.start_dragging();
+            }
+        }
         "desktop-lyric:close" => {
             if let Some(win) = app.get_webview_window("lyric") {
                 let _ = win.close();
@@ -235,26 +390,12 @@ pub async fn handle_send(app: &AppHandle, _from: &str, channel: &str, args: &[Va
             let options = args.first().cloned().unwrap_or(Value::Null);
             let lock = options.get("lock").and_then(|v| v.as_bool()).unwrap_or(false);
             let temp = options.get("temp").and_then(|v| v.as_bool()).unwrap_or(false);
-            if !temp {
-                state.lyric_state.lock().unwrap().is_locked = lock;
-                state.tray.lock().unwrap().desktop_lyric_lock = lock;
-                crate::services::tray::refresh_tray(app);
-            }
-            if let Some(win) = app.get_webview_window("lyric") {
-                if lock {
-                    let _ = win.set_ignore_cursor_events(true);
-                } else {
-                    let _ = win.set_ignore_cursor_events(false);
-                }
-            }
+            // 临时解锁已不再需要：锁定态的点击穿透由光标监听线程动态处理，
+            // 避免前后端状态不一致与鼠标事件丢失。
             if temp {
                 return;
             }
-            state.store_set("lyric.config.isLock", json!(lock));
-            let config = state.store_get("lyric.config").unwrap_or_else(|| json!({}));
-            if app.get_webview_window("main").is_some() {
-                emit_to(app, "main", "desktop-lyric:update-option", vec![config]);
-            }
+            set_lyric_lock(app, &state, lock);
         }
         _ => {}
     }
